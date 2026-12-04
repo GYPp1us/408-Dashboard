@@ -268,6 +268,124 @@ def assign_focus(conn, user, session_id, data, now):
     return {'ok': True, 'changed': changed, 'session_id': session_id, 'task_id': task_id}
 
 
+def _validate_target_minutes(value):
+    if value is None or value == '':
+        return None
+    if type(value) is not int or not 0 <= value <= 1440:
+        raise ReporterError('invalid_target_minutes')
+    return value
+
+
+def _validate_subject_item(conn, user, subject_id, item_id):
+    if item_id == '':
+        item_id = None
+    if subject_id == '':
+        subject_id = None
+    if item_id is not None:
+        item = get_focus_item(conn, user, item_id) if type(item_id) is int else None
+        if not item or subject_id is not None and item['subject_id'] != subject_id:
+            raise ReporterError('focus_item_not_found', 404)
+        subject_id = item['subject_id']
+    if subject_id is not None and (type(subject_id) is not int or not get_subject(conn, user, subject_id)):
+        raise ReporterError('subject_not_found', 404)
+    return subject_id, item_id
+
+
+def create_manual_task(conn, user, data, now):
+    day = plan_day(data.get('date'), local_day(conn, user, now))
+    title = text(data.get('title'), 120, 'invalid_task_title', True)
+    note = text(data.get('note', ''), 2000, 'invalid_task_note')
+    target = _validate_target_minutes(data.get('target_minutes'))
+    subject_id, item_id = _validate_subject_item(conn, user, data.get('subject_id'), data.get('focus_item_id'))
+    at = now.astimezone(timezone.utc).isoformat()
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        order = data.get('sort_order')
+        if order is None:
+            row = conn.execute('SELECT coalesce(max(sort_order), -1) + 1 AS next_order FROM daily_tasks WHERE user_id=? AND plan_date=? AND archived=0', (user, day)).fetchone()
+            order = int(row['next_order'])
+        elif type(order) is not int or not -10000 <= order <= 10000:
+            raise ReporterError('invalid_task_order_or_archive')
+        identity = 'manual:' + secrets.token_hex(12)
+        cursor = conn.execute(
+            'INSERT INTO daily_tasks(user_id,plan_date,source,external_id,title,note,subject_id,focus_item_id,target_minutes,sort_order,archived,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            (user, day, 'manual', identity, title, note, subject_id, item_id, target, order, 0, at, at),
+        )
+        task_id = cursor.lastrowid
+        if data.get('completed') is True:
+            task = conn.execute('SELECT * FROM daily_tasks WHERE id=?', (task_id,)).fetchone()
+            completion(conn, user, task, True, 'app', now)
+        elif 'completed' in data and type(data.get('completed')) is not bool:
+            raise ReporterError('invalid_completed')
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    result = catalog(conn, user, now, day)
+    created = next((t for t in result['tasks'] if t['id'] == task_id), None)
+    return {'ok': True, 'task': created, **result}
+
+
+def update_task(conn, user, task_id, data, now):
+    at = now.astimezone(timezone.utc).isoformat()
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        task = conn.execute('SELECT * FROM daily_tasks WHERE id=? AND user_id=? AND archived=0', (task_id, user)).fetchone()
+        if not task:
+            raise ReporterError('daily_task_not_found', 404)
+        if 'expected_revision' in data and (type(data['expected_revision']) is not int or data['expected_revision'] != task['revision']):
+            raise ReporterError('daily_task_changed', 409)
+        title = text(data['title'], 120, 'invalid_task_title', True) if 'title' in data else task['title']
+        note = text(data['note'], 2000, 'invalid_task_note') if 'note' in data else task['note']
+        target = _validate_target_minutes(data['target_minutes']) if 'target_minutes' in data else task['target_minutes']
+        if 'subject_id' in data or 'focus_item_id' in data:
+            next_item = data.get('focus_item_id') if 'focus_item_id' in data else (None if 'subject_id' in data and data.get('subject_id') != task['subject_id'] else task['focus_item_id'])
+            next_subject = data.get('subject_id') if 'subject_id' in data else (None if next_item is not None else task['subject_id'])
+            subject_id, item_id = _validate_subject_item(conn, user, next_subject, next_item)
+        else:
+            subject_id, item_id = task['subject_id'], task['focus_item_id']
+        order = data.get('sort_order', task['sort_order'])
+        if type(order) is not int or not -10000 <= order <= 10000:
+            raise ReporterError('invalid_task_order_or_archive')
+        archived = data.get('archived', bool(task['archived']))
+        if type(archived) is not bool:
+            raise ReporterError('invalid_task_order_or_archive')
+        fields = (title, note, subject_id, item_id, target, order, int(archived))
+        previous = tuple(task[k] for k in ('title', 'note', 'subject_id', 'focus_item_id', 'target_minutes', 'sort_order', 'archived'))
+        changed = False
+        if fields != previous:
+            conn.execute(
+                'UPDATE daily_tasks SET title=?,note=?,subject_id=?,focus_item_id=?,target_minutes=?,sort_order=?,archived=?,revision=revision+1,updated_at=? WHERE id=? AND user_id=?',
+                (*fields, at, task_id, user),
+            )
+            changed = True
+        if 'completed' in data:
+            refreshed = conn.execute('SELECT * FROM daily_tasks WHERE id=?', (task_id,)).fetchone()
+            changed = completion(conn, user, refreshed, data['completed'], 'app', now) or changed
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return {'ok': True, 'changed': changed, **catalog(conn, user, now, task['plan_date'])}
+
+
+def archive_task(conn, user, task_id, data, now):
+    at = now.astimezone(timezone.utc).isoformat()
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        task = conn.execute('SELECT * FROM daily_tasks WHERE id=? AND user_id=? AND archived=0', (task_id, user)).fetchone()
+        if not task:
+            raise ReporterError('daily_task_not_found', 404)
+        if data and 'expected_revision' in data and (type(data['expected_revision']) is not int or data['expected_revision'] != task['revision']):
+            raise ReporterError('daily_task_changed', 409)
+        conn.execute('UPDATE daily_tasks SET archived=1,revision=revision+1,updated_at=? WHERE id=? AND user_id=?', (at, task_id, user))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return {'ok': True, **catalog(conn, user, now, task['plan_date'])}
+
+
 def register_daily_tasks(app):
     def run(callback):
         conn = connect(app.config['DATABASE'])
@@ -285,10 +403,21 @@ def register_daily_tasks(app):
             raise ReporterError('json_object_required')
         return data
 
-    @app.get('/api/daily-tasks')
+    @app.route('/api/daily-tasks', methods=['GET', 'POST'])
     @user_required
     def daily_tasks_catalog():
+        if request.method == 'POST':
+            return run(lambda c: (jsonify(create_manual_task(c, current_user_id(), payload(), current_time('UTC'))), 201))
         return run(lambda c: jsonify(catalog(c, current_user_id(), current_time('UTC'), request.args.get('date'))))
+
+    @app.route('/api/daily-tasks/<int:task_id>', methods=['PUT', 'DELETE'])
+    @user_required
+    def daily_task_item(task_id):
+        if request.method == 'DELETE':
+            body = request.get_json(silent=True)
+            data = body if isinstance(body, dict) else {}
+            return run(lambda c: jsonify(archive_task(c, current_user_id(), task_id, data, current_time('UTC'))))
+        return run(lambda c: jsonify(update_task(c, current_user_id(), task_id, payload(), current_time('UTC'))))
 
     @app.post('/api/daily-tasks/complete')
     @user_required

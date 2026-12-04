@@ -77,13 +77,13 @@ class PermissionSetupActivity : Activity() {
         }
         val reminders = card("弹出式提醒")
         label(reminders, "开盘期间，未专注时持续显示边缘条。橙色表示等待，紫色表示一分钟内即将提醒。")
-        label(reminders, "在应用内长按色带，轻震后向内拖开。展开后向外滑动收起，沿边缘拖动可调整位置。")
+        label(reminders, "点按或向内拖动边缘色带展开，展开后向外滑出收起，沿边缘拖动可调整位置。")
         if (popup.pending.isBlank()) toggle(reminders, "启用边缘提示与全屏提醒", popup.enabled) {
             popup.enabled = it
             FocusService.reminderSettingsChanged(this)
             render()
         } else label(reminders, "请先开始专注或完成静默验证，再更改提醒规则。")
-        label(reminders, "全屏只在亮屏解锁时打开。每段非专注期间，首次常规延迟直接生效，另有一次额外延迟 1 分钟；后续常规延迟需答对一道题。")
+        label(reminders, "全屏只在亮屏解锁时打开。每段非专注期间，首次常规延迟直接生效，另有一次额外延迟 ${PopupReminderPolicy.EXTRA_DELAY_MINUTES} 分钟；后续常规延迟需答对一道题。")
         if (popup.enabled) {
             permission(reminders, "显示在其他应用上层", PermissionStatus.overlay(this), "用于边缘色带和退到桌面后的提醒。") {
                 openSafely(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))

@@ -306,3 +306,55 @@ def test_an_expired_delivery_cannot_overwrite_the_recovered_worker_result(env):
     sync=client.get('/api/daily-tasks/push').get_json()['sync']
     assert sync['status']=='sent' and sync['attempts']==2
     assert calls[0]==calls[1], 'Lease recovery preserves the same immutable event'
+
+
+def test_manual_task_crud_coexists_with_agent_and_enforces_revision(env):
+    app, client, paths, now = env
+    agent_task = task(client, paths, title='Agent 数学卷')
+    item = client.get('/api/focus-items').get_json()['focus_items'][0]
+
+    created = client.post('/api/daily-tasks', json={
+        'title': '手写数据结构错题',
+        'note': '复习 B 树与红黑树',
+        'target_minutes': 45,
+        'focus_item_id': item['id'],
+    })
+    assert created.status_code == 201
+    payload = created.get_json()
+    manual = payload['task']
+    assert manual['source'] == 'manual'
+    assert manual['subject_id'] == item['subject_id']
+    assert manual['target_minutes'] == 45
+    assert payload['total'] == 2
+
+    # Edit manual task with revision check
+    updated = client.put(f"/api/daily-tasks/{manual['id']}", json={
+        'title': '数据结构错题二刷',
+        'target_minutes': 60,
+        'note': '重点看删除操作',
+        'completed': True,
+        'expected_revision': manual['revision'],
+    })
+    assert updated.status_code == 200
+    assert updated.get_json()['completed'] == 1
+    assert client.put(f"/api/daily-tasks/{manual['id']}", json={
+        'title': '过期覆盖',
+        'expected_revision': manual['revision'],
+    }).status_code == 409
+
+    # Manual edit can also update or archive agent tasks without losing focus links
+    edited_agent = client.put(f"/api/daily-tasks/{agent_task['id']}", json={
+        'title': 'Agent 数学卷（精简）',
+        'target_minutes': None,
+    })
+    assert edited_agent.status_code == 200
+    assert any(t['id'] == agent_task['id'] and t['title'] == 'Agent 数学卷（精简）' and t['target_minutes'] is None for t in edited_agent.get_json()['tasks'])
+
+    deleted = client.delete(f"/api/daily-tasks/{manual['id']}")
+    assert deleted.status_code == 200
+    assert deleted.get_json()['total'] == 1
+    assert client.delete(f"/api/daily-tasks/{manual['id']}").status_code == 404
+
+    guest = app.test_client()
+    guest.get('/guest')
+    assert guest.post('/api/daily-tasks', json={'title': '访客不可写'}).status_code == 403

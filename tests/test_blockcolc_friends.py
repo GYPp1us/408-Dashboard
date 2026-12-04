@@ -138,16 +138,73 @@ def test_beta8_durable_focus_is_projected_at_read_time_without_a_write(linked_ap
     original = next(row for row in owner.get("/api/friends").get_json()["friends"] if row["id"] == "shared")
     assert original["today_seconds"] == 56
     assert "focus_window" not in original
-    stamp += 2
-    assert owner.get("/api/dashboard").get_json()["leaderboard_friend"]["seconds"] == 58
+    stamp += 1
+    assert owner.get("/api/dashboard").get_json()["leaderboard_friend"]["seconds"] == 57
     assert cached_friends() == cached
     assert read_tokens == [TOKEN]
 
     friend.update(focusing=False, startedAt=None, endsAt=None,
                   days=[{"date": "2026-11-27", "actualFocusMs": 58_400}])
     assert owner.put(LINK, json={"token": TOKEN}).status_code == 200
-    stamp += 3
+    stamp += 1.5
     assert owner.get("/api/dashboard").get_json()["leaderboard_friend"]["seconds"] == 58
+
+
+def test_transient_sync_failure_keeps_cached_leaderboard_and_overwrites_on_recovery(linked_app, monkeypatch):
+    app, owner, remote, read_tokens = linked_app
+    stamp = datetime.fromisoformat("2026-11-27T10:00:00+08:00").timestamp()
+    monkeypatch.setattr(blockcolc_friends, "time", lambda: stamp)
+    friend = remote["friends"][0]
+    friend["visible"]["time"] = True
+    friend.update(
+        estimated=True,
+        startedAt="2026-11-27T01:59:30.000Z",
+        days=[{"date": "2026-11-27", "actualFocusMs": 1_200_000}],
+    )
+    assert owner.put(LINK, json={"token": TOKEN}).status_code == 200
+    assert owner.put(SELECT, json={"key": "blockcolc:shared"}).status_code == 200
+    assert owner.get("/api/dashboard").get_json()["leaderboard_friend"] == {
+        "key": "blockcolc:shared", "name": "已分享", "seconds": 1230,
+    }
+
+    remote["error"] = "unavailable"
+    stamp += blockcolc_friends.SYNC_INTERVAL + 0.1
+    owner.get("/api/dashboard")
+    deadline = monotonic() + 3
+    while monotonic() < deadline:
+        data = owner.get("/api/friends").get_json()
+        if data["blockcolc"]["status"] == "unavailable":
+            break
+        sleep(0.025)
+    else:
+        pytest.fail("Transient failure was not recorded")
+
+    # Even well past the old 30s cutoff, cached leaderboard state stays available and frozen at last sync.
+    stamp += 120
+    cached_dashboard = owner.get("/api/dashboard").get_json()
+    assert cached_dashboard["leaderboard_friend"] == {
+        "key": "blockcolc:shared", "name": "已分享", "seconds": 1230,
+    }
+    cached_friends = owner.get("/api/friends").get_json()
+    assert cached_friends["blockcolc"]["cached"] is True
+    assert cached_friends["selected_friend"] == "blockcolc:shared"
+
+    # Once upstream recovers, the next aggressive retry overwrites the cache with fresh totals.
+    remote.pop("error", None)
+    friend.update(focusing=False, startedAt=None, days=[{"date": "2026-11-27", "actualFocusMs": 1_500_000}])
+    stamp += blockcolc_friends.RETRY_UNAVAILABLE_DELAY + 0.1
+    owner.get("/api/dashboard")
+    deadline = monotonic() + 3
+    while monotonic() < deadline:
+        data = owner.get("/api/friends").get_json()
+        if data["blockcolc"]["status"] == "connected":
+            break
+        sleep(0.025)
+    else:
+        pytest.fail("Blockcolc friends did not recover")
+    assert owner.get("/api/dashboard").get_json()["leaderboard_friend"] == {
+        "key": "blockcolc:shared", "name": "已分享", "seconds": 1500,
+    }
 
 
 @pytest.mark.parametrize(("updates", "can_read_time", "expected"), [

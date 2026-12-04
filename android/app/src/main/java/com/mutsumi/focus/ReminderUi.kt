@@ -77,7 +77,7 @@ internal class ReminderUi(val context: Context, val accent: Int) {
                 })
             }
         }, 7)
-        if (store.minuteDelayAvailable) add(parent, choice("延迟 1 分钟 · 额外一次", onExtraMinute), 6)
+        if (store.minuteDelayAvailable) add(parent, choice("延迟 ${PopupReminderPolicy.EXTRA_DELAY_MINUTES} 分钟 · 额外一次", onExtraMinute), 6)
     }
 
     fun unavailableBank(parent: LinearLayout, cached: Boolean, syncFailed: Boolean, onSync: () -> Unit, onBack: () -> Unit) {
@@ -93,7 +93,16 @@ internal class ReminderUi(val context: Context, val accent: Int) {
     }
 
     fun quiz(parent: LinearLayout, item: ReminderQuestion, compact: Boolean, wide: Boolean = false,
-             onAnswer: (Int) -> Unit) {
+             onHeightChanged: (() -> Unit)? = null, onAnswer: (Int) -> Unit) {
+        val katex = runCatching {
+            val html = ReminderKatexView.buildQuizHtml(item, compact, wide, ink, muted, accentInk, tint, border)
+            val initialHeight = dp(if (wide && item.body.length <= 180) 190 else if (compact) 240 else 300)
+            ReminderKatexView(context, html, initialHeight, onAnswer, onHeightChanged)
+        }.getOrNull()
+        if (katex != null) {
+            add(parent, katex, 6)
+            return
+        }
         val prompt = vertical()
         val options = vertical()
         question(prompt, item.body, compact)
@@ -128,10 +137,18 @@ internal class ReminderUi(val context: Context, val accent: Int) {
         } else { add(parent, prompt, 7); add(parent, options, 8) }
     }
 
-    fun revealedAnswer(parent: LinearLayout, item: ReminderQuestion, compact: Boolean) {
+    fun revealedAnswer(parent: LinearLayout, item: ReminderQuestion, compact: Boolean, onHeightChanged: (() -> Unit)? = null) {
         add(parent, label("答错了", if (compact) 16f else 20f, bold = true).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }, 5)
+        val katex = runCatching {
+            val html = ReminderKatexView.buildReviewHtml(item, compact, ink, muted, accentInk, tint, border)
+            ReminderKatexView(context, html, dp(if (compact) 180 else 220), null, onHeightChanged)
+        }.getOrNull()
+        if (katex != null) {
+            add(parent, katex, 6)
+            return
+        }
         add(parent, vertical().apply {
             background = surface(tint, 7, border)
             setPadding(dp(10), dp(7), dp(10), dp(8))
@@ -230,9 +247,18 @@ internal object ReminderMath {
     val frac = Regex("\\\\(?:d?frac)\\s*")
     private val superscript = "⁰¹²³⁴⁵⁶⁷⁸⁹"
     private val subscript = "₀₁₂₃₄₅₆₇₈₉"
-    private val tokens = mapOf("to" to "→", "rightarrow" to "→", "infty" to "∞", "pi" to "π", "cdot" to "·",
-        "times" to "×", "pm" to "±", "left" to "", "right" to "", "sqrt" to "√", "le" to "≤", "ge" to "≥",
-        "alpha" to "α", "beta" to "β", "theta" to "θ")
+    private val tokens = mapOf(
+        "to" to "→", "rightarrow" to "→", "infty" to "∞", "pi" to "π", "cdot" to "·",
+        "times" to "×", "pm" to "±", "left" to "", "right" to "", "sqrt" to "√",
+        "le" to "≤", "ge" to "≥", "ne" to "≠", "neq" to "≠", "approx" to "≈", "equiv" to "≡",
+        "int" to "∫", "sum" to "∑", "prod" to "∏", "partial" to "∂",
+        "alpha" to "α", "beta" to "β", "gamma" to "γ", "delta" to "δ", "Delta" to "Δ",
+        "epsilon" to "ε", "varepsilon" to "ε", "theta" to "θ", "lambda" to "λ", "mu" to "μ",
+        "rho" to "ρ", "sigma" to "σ", "Sigma" to "Σ", "varphi" to "φ", "phi" to "ϕ",
+        "chi" to "χ", "omega" to "ω", "Omega" to "Ω",
+        "cup" to "∪", "cap" to "∩", "subset" to "⊂", "subseteq" to "⊆", "in" to "∈",
+        "emptyset" to "∅", "ldots" to "…", "cdots" to "⋯", "forall" to "∀", "exists" to "∃",
+    )
     fun inline(text: String): String = Regex("\\$([^$]+)\\$").replace(text) { symbols(it.groupValues[1]) }
     fun symbols(value: String): String {
         val fraction = fraction(value.trim())

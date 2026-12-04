@@ -20,9 +20,12 @@ from .db import connect
 
 FRIENDS_URL = "https://blockcolc.arcol.site/v1/integrations/friends"
 TOKEN_PATTERN = re.compile(r"bci_[A-Za-z0-9_-]{43}")
-SYNC_INTERVAL = 5
+SYNC_INTERVAL = 2
 SYNC_TIMEOUT = 4
-MAX_STALE = 30
+SYNC_LEASE = SYNC_TIMEOUT + 4
+RETRY_UNAVAILABLE_DELAY = 3
+RETRY_RATE_LIMITED_DELAY = 10
+LIVE_GRACE = 6
 MAX_RESPONSE = 8 * 1024 * 1024
 PRESENCE_LIFETIME_MS = 90_000
 SELECTION_KEY = "leaderboard_friend"
@@ -155,30 +158,37 @@ class BlockcolcFriends:
         stamp = time()
         if refresh and row["encrypted_token"] and row["next_sync_at"] <= stamp:
             self._schedule(db, row, stamp)
-        link = {"status": row["status"], "name": row["account_name"], "synced_at": row["synced_at"]}
-        age = stamp - row["synced_at"]
-        if age > MAX_STALE:
+        age = max(0.0, stamp - row["synced_at"])
+        usable = row["status"] in {"connected", "unavailable"}
+        live = row["status"] == "connected" and age <= LIVE_GRACE
+        link = {
+            "status": row["status"],
+            "name": row["account_name"],
+            "synced_at": row["synced_at"],
+            "cached": usable and not live,
+        }
+        if not usable:
             return link, []
-        connected = row["status"] == "connected"
-        live = connected and age <= SYNC_INTERVAL * 2
         if zone is not None:
             now = datetime.fromtimestamp(stamp, zone)
             day = now.date().isoformat()
             midnight_ms = int(now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000)
             now_ms = int(stamp * 1000)
+            synced_ms = int(row["synced_at"] * 1000)
         friends = []
         for item in json.loads(row["friends_json"]):
             days = item.pop("days_ms", None)
             legacy_days = item.pop("days", None)
             window = item.pop("focus_window", None)
             item["today_seconds"] = None
-            if zone is not None and connected and (days is not None or legacy_days is not None):
+            if zone is not None and (days is not None or legacy_days is not None):
                 confirmed_ms = days.get(day, 0) if days is not None else legacy_days.get(day, 0) * 1000
                 elapsed_ms = 0
-                if live and window is not None:
+                if window is not None:
                     start, limit = window
-                    if limit is None or now_ms < limit:
-                        elapsed_ms = max(0, now_ms - max(start, midnight_ms))
+                    reference_ms = now_ms if live else min(now_ms, synced_ms)
+                    if reference_ms >= start and (limit is None or reference_ms < limit):
+                        elapsed_ms = max(0, reference_ms - max(start, midnight_ms))
                 item["today_seconds"] = (confirmed_ms + elapsed_ms) // 1000
             if not live:
                 item["focusing"] = None
@@ -193,7 +203,7 @@ class BlockcolcFriends:
             args = row["user_id"], row["encrypted_token"]
             owns_refresh = db.execute(
                 "UPDATE blockcolc_friend_links SET next_sync_at=? WHERE user_id=? AND encrypted_token=? AND next_sync_at<=?",
-                (stamp + MAX_STALE, *args, stamp),
+                (stamp + SYNC_LEASE, *args, stamp),
             ).rowcount
             db.commit()
             if owns_refresh:
@@ -227,7 +237,7 @@ class BlockcolcFriends:
                             (status, user_id, encrypted_token),
                         )
                     else:
-                        delay = 30 if status == "rate_limited" else 10
+                        delay = RETRY_RATE_LIMITED_DELAY if status == "rate_limited" else RETRY_UNAVAILABLE_DELAY
                         db.execute(
                             "UPDATE blockcolc_friend_links SET status='unavailable', next_sync_at=? "
                             "WHERE user_id=? AND encrypted_token=?",

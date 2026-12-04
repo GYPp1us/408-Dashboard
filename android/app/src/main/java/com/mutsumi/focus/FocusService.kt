@@ -490,10 +490,6 @@ class FocusService : Service() {
 
         fun isAppVisible(): Boolean = appVisible
 
-        internal fun trackDashboardEdge(event: MotionEvent, claim: (MotionEvent) -> Unit) {
-            runningService?.popup?.trackDashboardEdge(event, claim)
-        }
-
         private fun dispatch(context: Context, intent: Intent) {
             val service = runningService
             if (service != null) {

@@ -183,7 +183,14 @@ class ReminderActivity : ComponentActivity() {
                 finish()
             }, if (compact) 10 else 18)
             style.add(contents, style.tag("关闭所有提醒"), if (compact) 9 else 17)
-            style.delayChoices(contents, store, compact = compact, onChoose = { choose(it) }, onExtraMinute = { choose(1, true) })
+            style.delayChoices(
+                contents,
+                store,
+                compact = compact,
+                canHold = { !isFinishing && !isDestroyed && !submitting },
+                onChoose = { choose(it) },
+                onExtraMinute = { choose(PopupReminderPolicy.EXTRA_DELAY_MINUTES, true) },
+            )
             if (selecting) style.add(contents, style.button(if (required) "返回提醒" else "取消") {
                 if (!required) finish() else { selecting = false; render(true) }
             }, 8)

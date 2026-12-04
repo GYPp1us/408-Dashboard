@@ -16,10 +16,26 @@ internal class PopupReminderStore(private val prefs: SharedPreferences) {
         get() = prefs.getInt("idle_minutes", 20)
         set(value) { prefs.edit().putInt("idle_minutes", if (value == 0) 0 else value.coerceIn(6, 120)).apply() }
     var muteOptions: List<Int>
-        get() = prefs.getString("mute_options", "").orEmpty().split(',').mapNotNull(String::toIntOrNull)
+        get() {
+            val raw = prefs.getString("mute_options", "").orEmpty()
+            if (!prefs.getBoolean("mute_defaults_v2", false)) {
+                val migrated = if (raw == "15,30,60") PopupReminderPolicy.DEFAULT_MUTE.joinToString(",") else raw
+                prefs.edit().putBoolean("mute_defaults_v2", true).apply {
+                    if (migrated != raw) putString("mute_options", migrated)
+                }.apply()
+                return parseMuteOptions(migrated)
+            }
+            return parseMuteOptions(raw)
+        }
+        set(value) {
+            if (value.size == 3 && value.distinct().size == 3 && value.all { it in 1..240 })
+                prefs.edit().putBoolean("mute_defaults_v2", true)
+                    .putString("mute_options", value.sorted().joinToString(",")).apply()
+        }
+
+    private fun parseMuteOptions(raw: String): List<Int> =
+        raw.split(',').mapNotNull(String::toIntOrNull)
             .filter { it in 1..240 }.distinct().sorted().takeIf { it.size == 3 } ?: PopupReminderPolicy.DEFAULT_MUTE
-        set(value) { if (value.size == 3 && value.distinct().size == 3 && value.all { it in 1..240 })
-            prefs.edit().putString("mute_options", value.sorted().joinToString(",")).apply() }
 
     fun edgePosition(horizontal: Boolean): Float = prefs.getFloat(edgePositionKey(horizontal), 0f)
     fun saveEdgePosition(horizontal: Boolean, fraction: Float) {
@@ -37,7 +53,7 @@ internal class PopupReminderStore(private val prefs: SharedPreferences) {
     val freeDelayAvailable: Boolean get() = !prefs.getBoolean("free_delay_used", false)
     val minuteDelayAvailable: Boolean get() = !prefs.getBoolean("minute_delay_used", false)
     fun delayWithoutQuestion(minutes: Int, now: Long, extraMinute: Boolean = false): Boolean {
-        if (extraMinute && minutes != 1) return false
+        if (extraMinute && minutes != PopupReminderPolicy.EXTRA_DELAY_MINUTES) return false
         val bonus = extraMinute
         if (bonus && !minuteDelayAvailable || !bonus && (!freeDelayAvailable || minutes !in muteOptions)) return false
         prefs.edit().putBoolean(if (bonus) "minute_delay_used" else "free_delay_used", true)

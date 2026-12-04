@@ -6,7 +6,8 @@ import java.time.ZoneId
 /** Popup timing and the always-available edge share one stable non-focus period. */
 internal object PopupReminderPolicy {
     const val LEAD_MS = 60_000L
-    val DEFAULT_MUTE = listOf(15, 30, 60)
+    const val EXTRA_DELAY_MINUTES = 3
+    val DEFAULT_MUTE = listOf(5, 30, 60)
 
     const val WAITING_COLOR = 0xffce792f.toInt()
     const val IMMINENT_COLOR = 0xff8162ad.toInt()

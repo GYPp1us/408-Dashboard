@@ -81,7 +81,8 @@
       const caption = [link?.name, messages[status]].filter(Boolean).join(" · ");
       const statusText = byId("blockcolc-sync-status");
       if (statusText.textContent !== caption) statusText.textContent = caption;
-      byId("blockcolc-sync-time").textContent = status === "connected" && stamp ? ` · 已同步 ${stamp}` : "";
+      byId("blockcolc-sync-time").textContent = (status === "connected" || status === "unavailable") && stamp
+        ? (status === "unavailable" ? ` · 沿用缓存 ${stamp}` : ` · 已同步 ${stamp}`) : "";
       form.hidden = !editing && (status === "connected" || status === "unavailable");
       edit.hidden = !form.hidden;
       disconnect.hidden = status === "disconnected";
@@ -95,7 +96,8 @@
       const isSelected = (friend.key || `local:${friend.id}`) === selected;
       const details = external
         ? ["方块钟", friend.focusing === true ? "正在专注" : "", friend.today_seconds != null
-          ? `今日 ${formatSeconds(friend.today_seconds)}` : status === "unavailable" ? "暂无最新时长" : "未分享每日时长"].filter(Boolean).join(" · ")
+          ? `今日 ${formatSeconds(friend.today_seconds)}${status === "unavailable" ? "（缓存）" : ""}`
+          : status === "unavailable" ? "暂无缓存时长" : "未分享每日时长"].filter(Boolean).join(" · ")
         : friend.email || "站内好友";
       return `<div class="friend-row"><div class="friend-identity"><b>${external ? name : `@${name}`}</b><small>${escapeHtml(details)}</small></div><div class="friend-row-actions"><button class="ui-button ui-button--sm ${isSelected ? "ui-button--secondary" : "ui-button--quiet"}" type="button" data-rank-friend="${key}" aria-pressed="${isSelected}">${isSelected ? "榜单显示中" : "在榜单显示"}</button>${external ? "" : `<button class="ui-button ui-button--danger ui-button--sm" type="button" data-remove-friend="${name}">移除</button>`}</div></div>`;
     }
@@ -182,7 +184,7 @@
       finally { pollPending = false; }
     }
     document.addEventListener("visibilitychange", refreshVisible);
-    window.setInterval(refreshVisible, 5000);
+    window.setInterval(refreshVisible, 2000);
     return { load };
   }
 

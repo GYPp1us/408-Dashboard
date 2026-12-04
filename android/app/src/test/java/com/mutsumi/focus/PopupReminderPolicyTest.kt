@@ -95,15 +95,17 @@ class PopupReminderPolicyTest {
         assertEquals(window("09:43:59")!!.key, window("09:45:00")!!.key)
     }
 
-    @Test fun `free normal delay and extra minute are independent single use across store recreation`() {
+    @Test fun `free normal delay and extra short delay are independent single use across store recreation`() {
         val prefs = MemoryPreferences()
         val store = PopupReminderStore(prefs)
+        assertEquals(listOf(5, 30, 60), store.muteOptions)
         store.beginPhase("pause1")
-        assertTrue(store.delayWithoutQuestion(1, 1000, extraMinute = true))
-        assertFalse(PopupReminderStore(prefs).delayWithoutQuestion(1, 1001, extraMinute = true))
+        assertTrue(store.delayWithoutQuestion(3, 1000, extraMinute = true))
+        assertFalse(PopupReminderStore(prefs).delayWithoutQuestion(3, 1001, extraMinute = true))
+        assertFalse(store.delayWithoutQuestion(1, 1001, extraMinute = true))
         assertTrue(store.freeDelayAvailable)
-        assertTrue(store.delayWithoutQuestion(15, 2000))
-        assertEquals(961000, store.muteUntil)
+        assertTrue(store.delayWithoutQuestion(5, 2000))
+        assertEquals(481000, store.muteUntil)
         store.beginPhase("pause1")
         assertFalse(store.delayWithoutQuestion(30, 3000))
         store.beginPhase("pause2")
@@ -112,14 +114,24 @@ class PopupReminderPolicyTest {
         assertFalse(store.delayWithoutQuestion(999, 3000))
     }
 
-    @Test fun `a custom normal minute remains separate from the bonus minute`() {
+    @Test fun `legacy default mute options migrate to 5 30 60 while custom options stay intact`() {
+        val legacyPrefs = MemoryPreferences()
+        legacyPrefs.edit().putString("mute_options", "15,30,60").apply()
+        assertEquals(listOf(5, 30, 60), PopupReminderStore(legacyPrefs).muteOptions)
+
+        val customPrefs = MemoryPreferences()
+        customPrefs.edit().putString("mute_options", "10,20,40").apply()
+        assertEquals(listOf(10, 20, 40), PopupReminderStore(customPrefs).muteOptions)
+    }
+
+    @Test fun `a custom normal short duration remains separate from the bonus delay`() {
         val store = PopupReminderStore(MemoryPreferences())
-        store.muteOptions = listOf(1, 15, 30)
+        store.muteOptions = listOf(3, 15, 30)
         store.beginPhase("pause")
-        assertTrue(store.delayWithoutQuestion(1, 1000))
+        assertTrue(store.delayWithoutQuestion(3, 1000))
         assertFalse(store.freeDelayAvailable)
         assertTrue(store.minuteDelayAvailable)
-        assertTrue(store.delayWithoutQuestion(1, 1001, extraMinute = true))
+        assertTrue(store.delayWithoutQuestion(3, 1001, extraMinute = true))
         assertFalse(store.minuteDelayAvailable)
     }
 
@@ -171,5 +183,28 @@ class PopupReminderPolicyTest {
         assertEquals("eˣ−e⁻ˣ", ReminderMath.symbols(fraction.second))
         assertEquals("x", ReminderMath.symbols(fraction.third))
         assertEquals("√(1+x)", ReminderMath.symbols("\\sqrt{1+x}"))
+    }
+
+    @Test fun `offline katex html embeds escaped json payload and local katex assets`() {
+        val item = ReminderQuestion(
+            body = "设 \$a>0\$，求 \$\\frac{1}{l}\\int_{-l}^{l} f(x)\\cos\\frac{n\\pi x}{l}dx\$ <script>alert(1)</script>",
+            options = listOf("\$[-\\frac{\\pi}{2},\\frac{\\pi}{2}]\$", "\$\\frac{1}{2}x^2\$", "\$\\Delta x \\ne 0\$"),
+            answer = 1,
+        )
+        val quizHtml = ReminderKatexView.buildQuizHtml(item, compact = true, wide = false,
+            ink = 0xff272322.toInt(), muted = 0xff625b57.toInt(), accentInk = 0xff5a3c2d.toInt(),
+            tint = 0xfff8f4f1.toInt(), border = 0xffd8cfc9.toInt())
+        assertTrue(quizHtml.contains("katex.min.css"))
+        assertTrue(quizHtml.contains("katex.min.js"))
+        assertTrue(quizHtml.contains("auto-render.min.js"))
+        assertTrue(quizHtml.contains("renderMathInElement"))
+        assertFalse(quizHtml.contains("<script>alert(1)</script>"))
+        assertTrue(quizHtml.contains("\\u003cscript\\u003e"))
+
+        val reviewHtml = ReminderKatexView.buildReviewHtml(item, compact = false,
+            ink = 0xff272322.toInt(), muted = 0xff625b57.toInt(), accentInk = 0xff5a3c2d.toInt(),
+            tint = 0xfff8f4f1.toInt(), border = 0xffd8cfc9.toInt())
+        assertTrue(reviewHtml.contains("\"mode\":\"review\""))
+        assertTrue(reviewHtml.contains("\"answerLetter\":\"B\""))
     }
 }

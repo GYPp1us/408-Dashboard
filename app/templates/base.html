@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="{{ static_asset('viewport-scale.css') }}">
   {% if page_name == 'home' %}<link rel="stylesheet" href="{{ static_asset('daily-report.css') }}">{% endif %}
   <link rel="stylesheet" href="{{ static_asset('focus-entry.css') }}">
+  {% if page_name in ['home', 'settings'] %}<link rel="stylesheet" href="{{ static_asset('app-pages.css') }}">{% endif %}
   {% if page_name == 'home' %}<link rel="stylesheet" href="{{ static_asset('day-timeline.css') }}">{% endif %}
   <link rel="stylesheet" href="{{ static_asset('status-bar.css') }}">
 </head>
@@ -89,6 +90,8 @@
   <script src="{{ static_asset('focus-entry.js') }}" defer></script>
   {% if page_name == 'home' %}<script src="{{ static_asset('day-timeline.js') }}" defer></script>{% endif %}
   <script src="{{ static_asset('paper-tape.js') }}" defer></script>
+  <script src="{{ static_asset('drawer-gestures.js') }}" defer></script>
+  {% if page_name in ['home', 'settings'] %}<script src="{{ static_asset('app-pages.js') }}" defer></script>{% endif %}
   {% if page_name in ['home', 'account', 'settings'] %}<script src="{{ static_asset('friends.js') }}" defer></script>{% endif %}
   <script src="{{ static_asset('app.js') }}" defer></script>
   <script src="{{ static_asset('island-context.js') }}" defer></script>

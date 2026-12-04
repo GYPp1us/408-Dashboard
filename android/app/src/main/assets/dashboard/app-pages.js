@@ -12,8 +12,8 @@
   let dialog, content, kind='', historyToken=null, returnFocus=null, generation=0, latest=null, model=null, draft=null, busy=false;
   let initialSession=null, savedSessionId=0;
   let overview=null, overviewRevision=null, overviewLoading=false, overviewSaving=false;
-  let launchTaskId=null, taskStarting=false;
-  const messages={daily_task_changed:'任务已在其他端更新，请确认最新状态后再保存。',focus_session_not_ended:'这段专注尚未结束。',daily_task_not_found:'这个任务已更新或移出，请重新选择。',focus_session_not_found:'暂时找不到这段专注记录。',public_https_push_url_required:'请填写可访问的公网 HTTPS 地址。',https_push_url_required:'接收地址需要使用 HTTPS。',invalid_push_url:'请检查接收地址。',push_not_configured:'请先保存接收地址。',authentication_required:'登录已失效，请重新登录。'};
+  let launchTaskId=null, taskStarting=false, homeAdding=false, pageAdding=false, editingTaskId=null;
+  const messages={daily_task_changed:'任务已在其他端更新，请确认最新状态后再保存。',focus_session_not_ended:'这段专注尚未结束。',daily_task_not_found:'这个任务已更新或移出，请重新选择。',focus_session_not_found:'暂时找不到这段专注记录。',public_https_push_url_required:'请填写可访问的公网 HTTPS 地址。',https_push_url_required:'接收地址需要使用 HTTPS。',invalid_push_url:'请检查接收地址。',push_not_configured:'请先保存接收地址。',authentication_required:'登录已失效，请重新登录。',invalid_task_title:'请填写 1–120 字的任务名称。',invalid_target_minutes:'预期时间请填写 0–1440 的整数分钟。',invalid_task_note:'备注过长，请精简后再保存。',focus_item_not_found:'所选专注事项不可用，请刷新后重试。'};
   async function api(url, options={}) {
     const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),15000);
     try {
@@ -24,7 +24,7 @@
     finally{clearTimeout(deadline);}
   }
   function install() {
-    if(!document.querySelector('link[data-app-pages]')){
+    if(!document.querySelector('link[data-app-pages], link[href*="/static/app-pages.css"]')){
       const link=document.createElement('link');link.rel='stylesheet';link.href='/static/app-pages.css';link.dataset.appPages='1';document.head.append(link);
     }
     if(!owner())return;
@@ -32,7 +32,7 @@
     if(controls&&!$('#app-home-plan')){
       const panel=document.createElement('section');
       panel.id='app-home-plan';panel.className='panel app-home-plan';panel.setAttribute('aria-labelledby','app-home-plan-title');
-      panel.innerHTML='<div class="app-home-plan-head"><h2 id="app-home-plan-title">每日任务</h2><span data-daily-plan-count></span><button type="button" class="ui-button ui-button--quiet" data-open-daily-tasks>全部计划 ↗</button></div><div class="app-home-plan-track" role="progressbar" aria-label="每日任务完成度" aria-valuemin="0" aria-valuemax="100"><i></i></div><div class="app-home-plan-list" data-plan-overview><p>正在读取每日计划…</p></div><p class="app-plan-message" data-plan-message role="status"></p>';
+      panel.innerHTML='<div class="app-home-plan-head"><h2 id="app-home-plan-title">每日任务</h2><span data-daily-plan-count></span><button type="button" class="ui-button ui-button--quiet" data-home-add-toggle>＋ 添加</button><button type="button" class="ui-button ui-button--quiet" data-open-daily-tasks>全部计划 ↗</button></div><div class="app-home-plan-track" role="progressbar" aria-label="每日任务完成度" aria-valuemin="0" aria-valuemax="100"><i></i></div><div data-home-add-host></div><div class="app-home-plan-list" data-plan-overview><p>正在读取每日计划…</p></div><p class="app-plan-message" data-plan-message role="status"></p>';
       controls.closest('.dashboard-grid').after(panel);
       const tabs=$('#dashboard-insights .insight-switch');
       if(tabs){
@@ -47,20 +47,21 @@
     }
     const settings=$('#settings-data-panel') || $('#settings-system-panel') || $('body.page-settings .app-main');
     if(settings&&!settings.querySelector('[data-open-plan-integration]')){
-      const section=document.createElement('article');section.className='panel settings-panel app-plan-setting';section.innerHTML='<h2>每日计划与完成同步</h2><p>Agent 上报 · 今日待办 · 结算后推送</p><button type="button" class="ui-button ui-button--secondary" data-open-plan-integration>打开接入设置</button>';settings.append(section);
+      const section=document.createElement('article');section.className='panel settings-panel app-plan-setting';section.innerHTML='<h2>每日计划与完成同步</h2><p>支持手动维护任务，或接入 Agent 自动上报与结算推送</p><button type="button" class="ui-button ui-button--secondary" data-open-plan-integration>打开接入设置</button>';settings.append(section);
     }
     if(!dialog){
       dialog=document.createElement('dialog');dialog.id='app-task-page';dialog.className='app-native-page';dialog.setAttribute('aria-labelledby','app-page-title');
       content=document.createElement('div');content.className='app-page-shell';dialog.append(content);document.body.append(dialog);
       dialog.addEventListener('cancel',event=>{event.preventDefault();close();});
-      dialog.addEventListener('click',onClick);dialog.addEventListener('change',onChange);
+      dialog.addEventListener('click',onClick);dialog.addEventListener('change',onChange);dialog.addEventListener('submit',onDialogSubmit);
     }
   }
   function data(){return latest||window.DashboardController?.getData()||{};}
+  function isWideLayout(){return Boolean(window.MutsumiViewport?.wide ?? window.innerWidth >= 900);}
   function placeOverview(){
     const panel=$('#app-home-plan'),grid=$('.dashboard-grid'),insights=$('#dashboard-insights'),tab=$('#app-plan-tab');
     if(!panel||!grid||!insights||!tab)return;
-    if(window.MutsumiViewport?.wide){
+    if(isWideLayout()){
       if(panel.parentElement!==insights){insights.append(panel);panel.hidden=true;}
       tab.hidden=false;
     }else{
@@ -71,9 +72,46 @@
   function focusChanged(active){
     launchTaskId=null;
     const controller=window.DashboardController;
-    if(window.MutsumiViewport?.wide)controller?.selectInsightView(active?'comparison':'daily-plan');
+    if(isWideLayout())controller?.selectInsightView(active?'comparison':'daily-plan');
     if(!active){overviewRevision=null;refreshOverview();}
     paintOverview();
+  }
+  function focusItemOptions(selectedId=null){
+    const items=data().focus_items||[];
+    return '<option value="">不限专注事项</option>'+items.map(item=>`<option value="${item.id}" ${Number(selectedId)===Number(item.id)?'selected':''}>${esc(item.label)}</option>`).join('');
+  }
+  function taskEditorForm(mode, task=null){
+    const isEdit=mode==='edit'&&task;
+    const formAttr=mode==='home'?'data-home-create-form':isEdit?`data-task-edit-form="${task.id}"`:'data-page-create-form';
+    return `<form ${formAttr} class="app-task-editor${mode==='home'?' is-compact':''}">
+      <div class="app-task-editor-row">
+        <input type="text" name="title" maxlength="120" required placeholder="输入任务名称，如：完成 408 真题一套" value="${esc(isEdit?task.title:'')}">
+        <input type="number" name="target_minutes" min="0" max="1440" step="1" placeholder="预期(分)" value="${isEdit&&task.target_minutes!=null?task.target_minutes:''}">
+      </div>
+      <div class="app-task-editor-row">
+        <select name="focus_item_id" aria-label="关联专注事项">${focusItemOptions(isEdit?task.focus_item_id:null)}</select>
+        ${mode==='home'?'':'<input type="text" name="note" maxlength="2000" placeholder="备注（可选）" value="'+esc(isEdit?task.note||'':'')+'">'}
+      </div>
+      <div class="app-task-editor-actions">
+        <button type="submit" class="ui-button ui-button--primary ui-button--sm">${isEdit?'保存修改':'添加任务'}</button>
+        <button type="button" class="ui-button ui-button--quiet ui-button--sm" data-cancel-task-editor="${mode}">取消</button>
+      </div>
+    </form>`;
+  }
+  function parseTaskForm(form){
+    const fields=new FormData(form);
+    const title=String(fields.get('title')||'').trim();
+    if(!title)throw Error('请填写任务名称。');
+    const rawMinutes=String(fields.get('target_minutes')||'').trim();
+    const target_minutes=rawMinutes===''?null:Number(rawMinutes);
+    if(target_minutes!==null&&(!Number.isInteger(target_minutes)||target_minutes<0||target_minutes>1440)){
+      throw Error('预期时间请填写 0–1440 的整数分钟。');
+    }
+    const rawItem=String(fields.get('focus_item_id')||'').trim();
+    const focus_item_id=rawItem===''?null:Number(rawItem);
+    const body={title,target_minutes,focus_item_id};
+    if(fields.has('note'))body.note=String(fields.get('note')||'').trim();
+    return body;
   }
   function taskItems(task){
     return (data().focus_items||[]).filter(item=>task.focus_item_id?item.id===task.focus_item_id:!task.subject_id||item.subject_id===task.subject_id);
@@ -92,6 +130,12 @@
     </form>`;
   }
   function paintOverview(){
+    const addHost=$('[data-home-add-host]');
+    if(addHost){
+      addHost.innerHTML=homeAdding?taskEditorForm('home'):'';
+      const toggle=$('[data-home-add-toggle]');
+      if(toggle)toggle.textContent=homeAdding?'收起':'＋ 添加';
+    }
     const host=$('[data-plan-overview]');if(!host||!overview)return;
     const scroll=host.scrollTop;
     host.innerHTML=overview.tasks.map(task=>{
@@ -99,7 +143,7 @@
       const expected=taskMinutes(task,items.length===1?items[0]:null);
       const launchable=!task.completed&&items.length>0;
       return `<article class="app-home-task${task.completed?' is-complete':''}"><button type="button" class="app-task-complete" data-home-task="${task.id}" aria-label="${task.completed?'撤销完成':'标记完成'} ${esc(task.title)}" aria-pressed="${task.completed}" ${overviewSaving?'disabled':''}>${window.StatusIcons.completion(task.completed)}</button><div><strong>${esc(task.title)}</strong><span>${duration(task.focus_seconds)}${expected?' · 预期 '+esc(minutes(expected)):''}</span></div>${launchable?`<button type="button" class="ui-button ui-button--quiet app-task-launch" data-start-home-task="${task.id}" aria-expanded="${task.id===launchTaskId}">定时</button>${taskLaunch(task,items)}`:''}</article>`;
-    }).join('')||'<p>今天还没有任务。<button type="button" class="ui-button ui-button--quiet" data-open-plan-integration>接入每日计划</button></p>';
+    }).join('')||'<p>今天还没有任务。<button type="button" class="ui-button ui-button--quiet" data-home-add-toggle>手动添加</button> 或 <button type="button" class="ui-button ui-button--quiet" data-open-plan-integration>接入 Agent</button></p>';
     host.scrollTop=scroll;
     const count=$('#app-home-plan [data-daily-plan-count]');count.textContent=`${overview.completed} / ${overview.total} 已完成`;
     const percent=overview.total?Math.round(100*overview.completed/overview.total):0;
@@ -157,7 +201,12 @@
   function syncBadge(){return `<span class="app-sync-badge" data-task-sync>${esc(syncText(data().island_context?.task_sync))}</span>`;}
   function taskRow(task, radio=false){
     const selected=radio&&Number(draft?.taskId)===task.id;
-    return `<${radio?'label':'article'} class="app-task-row${task.completed?' is-complete':''}${selected?' is-selected':''}" data-task-row="${task.id}">${radio?`<input type="radio" name="recap-task" value="${task.id}" ${selected?'checked':''}>`:`<button type="button" class="app-task-complete" data-complete-task="${task.id}" aria-label="${task.completed?'撤销完成':'标记完成'} ${esc(task.title)}" aria-pressed="${task.completed}">${window.StatusIcons.completion(task.completed)}</button>`}<div class="app-task-copy"><strong>${esc(task.title)}</strong><span>${esc(duration(task.focus_seconds))} 已投入${task.target_minutes?' / '+esc(minutes(task.target_minutes)):''} · ${task.focus_records.length} 段</span>${task.note?`<small>${esc(task.note)}</small>`:''}</div><b class="app-task-state" aria-label="${task.completed?'已完成':'进行中'}">${task.completed?(radio?window.StatusIcons.completion():''):'进行中'}</b></${radio?'label':'article'}>`;
+    if(!radio&&editingTaskId===task.id){
+      return `<article class="app-task-row is-editing" data-task-row="${task.id}">${taskEditorForm('edit',task)}</article>`;
+    }
+    const manage=radio?`<b class="app-task-state" aria-label="${task.completed?'已完成':'进行中'}">${task.completed?window.StatusIcons.completion():'进行中'}</b>`
+      :`<div class="app-task-actions"><button type="button" class="ui-button ui-button--quiet ui-button--sm" data-edit-task="${task.id}">编辑</button><button type="button" class="ui-button ui-button--quiet ui-button--sm app-task-delete" data-delete-task="${task.id}">删除</button></div>`;
+    return `<${radio?'label':'article'} class="app-task-row${task.completed?' is-complete':''}${selected?' is-selected':''}" data-task-row="${task.id}">${radio?`<input type="radio" name="recap-task" value="${task.id}" ${selected?'checked':''}>`:`<button type="button" class="app-task-complete" data-complete-task="${task.id}" aria-label="${task.completed?'撤销完成':'标记完成'} ${esc(task.title)}" aria-pressed="${task.completed}">${window.StatusIcons.completion(task.completed)}</button>`}<div class="app-task-copy"><strong>${esc(task.title)}</strong><span>${esc(duration(task.focus_seconds))} 已投入${task.target_minutes?' / '+esc(minutes(task.target_minutes)):''} · ${task.focus_records.length} 段</span>${task.note?`<small>${esc(task.note)}</small>`:''}</div>${manage}</${radio?'label':'article'}>`;
   }
   function dateAt(epoch,zone){const parts=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(epoch));const p=Object.fromEntries(parts.map(part=>[part.type,part.value]));return `${p.year}-${p.month}-${p.day}`;}
   function clockAt(value,zone){try{return new Intl.DateTimeFormat('zh-CN',{timeZone:zone||'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(value));}catch(_){return '—';}}
@@ -187,11 +236,15 @@
   }
   async function openTasks(trigger){
     if(!owner())return;
+    pageAdding=false;editingTaskId=null;
     const serial=show('tasks',trigger);
-    try{const catalog=await api('/api/daily-tasks');if(serial!==generation)return;model={catalog};renderTasks();}
+    try{const catalog=await api('/api/daily-tasks');if(serial!==generation)return;model={catalog};overview=catalog;paintOverview();renderTasks();}
     catch(error){if(serial===generation)paint(header('每日计划')+`<main class="app-page-main"><p class="app-empty">${esc(error.message)}</p></main>`+foot('<button type="button" class="ui-button ui-button--secondary" data-retry-tasks>重新读取</button>'));}
   }
-  function renderTasks(){const c=model.catalog;paint(header('每日计划',c.date)+`<main class="app-page-main app-plan-main"><section class="app-card app-plan-hero"><div><span class="app-eyebrow">今日完成</span><strong>${c.completed}<small> / ${c.total}</small></strong></div><div><span>累计投入</span><b>${duration(c.focus_seconds)}</b>${syncBadge()}</div><div class="app-plan-track"><i style="width:${c.total?c.completed/c.total*100:0}%"></i></div></section><div class="app-section-head"><h2>今日待办</h2><span>由已接入系统同步</span></div><div class="app-task-list app-card">${c.tasks.map(task=>taskRow(task)).join('')||'<p class="app-empty">今天还没有计划。接入你的 Agent 后，上报的任务会显示在这里。</p>'}</div></main>`+foot('<button type="button" class="ui-button ui-button--secondary" data-open-plan-integration>接入与推送设置</button>'));}
+  function renderTasks(){
+    const c=model.catalog;
+    paint(header('每日计划',c.date)+`<main class="app-page-main app-plan-main"><section class="app-card app-plan-hero"><div><span class="app-eyebrow">今日完成</span><strong>${c.completed}<small> / ${c.total}</small></strong></div><div><span>累计投入</span><b>${duration(c.focus_seconds)}</b>${syncBadge()}</div><div class="app-plan-track"><i style="width:${c.total?c.completed/c.total*100:0}%"></i></div></section><div class="app-section-head"><h2>今日待办</h2><button type="button" class="ui-button ui-button--secondary ui-button--sm" data-plan-add-toggle>${pageAdding?'收起表单':'＋ 新建任务'}</button></div>${pageAdding?'<section class="app-card app-task-create-card">'+taskEditorForm('page')+'</section>':''}<div class="app-task-list app-card">${c.tasks.map(task=>taskRow(task)).join('')||'<p class="app-empty">今天还没有计划。可点击上方“＋ 新建任务”手动维护，或由已接入 Agent 自动同步。</p>'}</div></main>`+foot('<button type="button" class="ui-button ui-button--secondary" data-open-plan-integration>接入与推送设置</button>'));
+  }
   async function openIntegration(trigger){
     if(!owner())return;
     const serial=show('integration',trigger);
@@ -229,7 +282,69 @@
       }
     }
   }
-  async function completeTask(id){if(busy)return;const task=model.catalog.tasks.find(t=>t.id===id);if(!task)return;busy=true;const serial=generation;try{const catalog=await api('/api/daily-tasks/complete',{method:'POST',body:JSON.stringify({task_id:id,completed:!task.completed,expected_revision:task.revision})});if(serial!==generation)return;model.catalog=catalog;renderTasks();message(task.completed?'已恢复为未完成':'已标记完成');window.MutsumiWeb?.refresh?.();}catch(error){if(serial!==generation)return;const updated=await api('/api/daily-tasks').catch(()=>null);if(updated&&serial===generation){model.catalog=updated;renderTasks();}if(serial===generation)message(error.message);}finally{if(serial===generation)busy=false;}}
+  async function completeTask(id){if(busy)return;const task=model.catalog.tasks.find(t=>t.id===id);if(!task)return;busy=true;const serial=generation;try{const catalog=await api('/api/daily-tasks/complete',{method:'POST',body:JSON.stringify({task_id:id,completed:!task.completed,expected_revision:task.revision})});if(serial!==generation)return;model.catalog=catalog;overview=catalog;paintOverview();renderTasks();message(task.completed?'已恢复为未完成':'已标记完成');window.MutsumiWeb?.refresh?.();}catch(error){if(serial!==generation)return;const updated=await api('/api/daily-tasks').catch(()=>null);if(updated&&serial===generation){model.catalog=updated;overview=updated;paintOverview();renderTasks();}if(serial===generation)message(error.message);}finally{if(serial===generation)busy=false;}}
+  async function createTaskFromHome(form){
+    if(overviewSaving)return;
+    let body;try{body=parseTaskForm(form);}catch(error){$('[data-plan-message]').textContent=error.message;return;}
+    overviewSaving=true;$('[data-plan-message]').textContent='';
+    const submit=form.querySelector('[type=submit]');if(submit)submit.disabled=true;
+    try{
+      const catalog=await api('/api/daily-tasks',{method:'POST',body:JSON.stringify(body)});
+      overview=catalog;homeAdding=false;
+      if(model?.catalog&&dialog?.open&&kind==='tasks'){model.catalog=catalog;renderTasks();}
+      $('[data-plan-message]').textContent='已添加今日任务';
+      window.MutsumiWeb?.refresh?.();
+    }catch(error){$('[data-plan-message]').textContent=error.message;}
+    finally{overviewSaving=false;paintOverview();}
+  }
+  async function createTaskInPage(form){
+    if(busy)return;
+    let body;try{body=parseTaskForm(form);}catch(error){message(error.message);return;}
+    busy=true;const serial=generation;
+    const submit=form.querySelector('[type=submit]');if(submit)submit.disabled=true;
+    try{
+      const catalog=await api('/api/daily-tasks',{method:'POST',body:JSON.stringify({...body,date:model?.catalog?.date})});
+      if(serial!==generation)return;
+      model.catalog=catalog;overview=catalog;pageAdding=false;paintOverview();renderTasks();
+      message('已添加任务');window.MutsumiWeb?.refresh?.();
+    }catch(error){if(serial===generation)message(error.message);}
+    finally{if(serial===generation){busy=false;if(submit&&submit.isConnected)submit.disabled=false;}}
+  }
+  async function saveTaskEdit(form){
+    if(busy)return;
+    const id=Number(form.dataset.taskEditForm);
+    const task=model?.catalog?.tasks?.find(t=>t.id===id);if(!task)return;
+    let body;try{body=parseTaskForm(form);}catch(error){message(error.message);return;}
+    busy=true;const serial=generation;
+    const submit=form.querySelector('[type=submit]');if(submit)submit.disabled=true;
+    try{
+      const catalog=await api(`/api/daily-tasks/${id}`,{method:'PUT',body:JSON.stringify({...body,expected_revision:task.revision})});
+      if(serial!==generation)return;
+      model.catalog=catalog;overview=catalog;editingTaskId=null;paintOverview();renderTasks();
+      message('任务已更新');window.MutsumiWeb?.refresh?.();
+    }catch(error){
+      if(serial!==generation)return;
+      const updated=await api('/api/daily-tasks').catch(()=>null);
+      if(updated&&serial===generation){model.catalog=updated;overview=updated;editingTaskId=null;paintOverview();renderTasks();}
+      if(serial===generation)message(error.message);
+    }finally{if(serial===generation)busy=false;}
+  }
+  async function deleteTask(id){
+    if(busy)return;
+    const task=model?.catalog?.tasks?.find(t=>t.id===id);if(!task)return;
+    const confirmed=window.DashboardController?.confirm
+      ? await window.DashboardController.confirm({title:'移除任务',message:`将“${task.title}”移出今日计划？已关联的专注记录会保留。`,label:'移除任务',tone:'danger'})
+      : window.confirm(`将“${task.title}”移出今日计划？`);
+    if(!confirmed)return;
+    busy=true;const serial=generation;
+    try{
+      const catalog=await api(`/api/daily-tasks/${id}`,{method:'DELETE',body:JSON.stringify({expected_revision:task.revision})});
+      if(serial!==generation)return;
+      model.catalog=catalog;overview=catalog;if(editingTaskId===id)editingTaskId=null;paintOverview();renderTasks();
+      message('任务已移出');window.MutsumiWeb?.refresh?.();
+    }catch(error){if(serial===generation)message(error.message);}
+    finally{if(serial===generation)busy=false;}
+  }
   async function savePush(){if(busy)return;busy=true;const serial=generation;const token=content.querySelector('[data-push-token]'),body={url:content.querySelector('[data-push-url]').value.trim()};if(token.value||token.dataset.clear==='true')body.token=token.value;try{const settings=await api('/api/daily-tasks/push',{method:'PUT',body:JSON.stringify(body)});if(serial!==generation)return;model.settings=settings;renderIntegration();message(settings.configured?'推送设置已保存':'已保存，结算记录会保留在本地服务端');window.MutsumiWeb?.refresh?.();}catch(error){if(serial===generation)message(error.message);}finally{if(serial===generation)busy=false;}}
   async function copyPlan(action,rotate=false){if(busy)return;busy=true;const serial=generation;try{if(rotate){const confirmed=await window.DashboardController?.confirm?.({title:'更换每日计划 key',message:'更换后旧上报链接将立即失效，需要更新已接入的 Agent。',label:'更换 key'});if(!confirmed)return;}const details=await api('/api/daily-plan-reporter/connection'+(rotate?'/rotate':''),{method:'POST',body:'{}'});if(!rotate)await navigator.clipboard.writeText(action==='prompt'?details.prompt:details.report_url);if(serial===generation)message(rotate?'key 已更换，旧链接已失效。':action==='prompt'?'完整接入 Prompt 已复制。':'上报链接已复制。');}catch(error){if(serial===generation)message(error.message);}finally{if(serial===generation)busy=false;}}
   async function onClick(event){const target=event.target.closest?.('button');if(!target)return;
@@ -240,12 +355,21 @@
     else if(target.matches('[data-retry-integration]'))openIntegration(target);
     else if(target.matches('[data-retry-session]'))openSession(initialSession);
     else if(target.matches('[data-complete-task]'))completeTask(Number(target.dataset.completeTask));
+    else if(target.matches('[data-plan-add-toggle]')){pageAdding=!pageAdding;editingTaskId=null;renderTasks();if(pageAdding)content.querySelector('[data-page-create-form] input[name=title]')?.focus();}
+    else if(target.matches('[data-edit-task]')){editingTaskId=Number(target.dataset.editTask);pageAdding=false;renderTasks();content.querySelector('[data-task-edit-form] input[name=title]')?.focus();}
+    else if(target.matches('[data-delete-task]'))deleteTask(Number(target.dataset.deleteTask));
+    else if(target.matches('[data-cancel-task-editor]')){if(target.dataset.cancelTaskEditor==='edit')editingTaskId=null;else pageAdding=false;renderTasks();}
     else if(target.matches('[data-open-plan-integration]'))openIntegration(target);
     else if(target.matches('[data-save-push]'))savePush();
     else if(target.matches('[data-plan-copy]'))copyPlan(target.dataset.planCopy);
     else if(target.matches('[data-plan-rotate]'))copyPlan('',true);
     else if(target.matches('[data-clear-push-token]')){const input=content.querySelector('[data-push-token]');input.value='';input.dataset.clear='true';input.placeholder='保存后将清除密钥';target.hidden=true;}
     else if(target.matches('[data-retry-push]')){try{await api('/api/daily-tasks/push/retry',{method:'POST',body:'{}'});message('已加入重试队列');window.MutsumiWeb?.refresh?.();}catch(error){message(error.message);}}
+  }
+  function onDialogSubmit(event){
+    const form=event.target;
+    if(form.matches('[data-page-create-form]')){event.preventDefault();createTaskInPage(form);}
+    else if(form.matches('[data-task-edit-form]')){event.preventDefault();saveTaskEdit(form);}
   }
   function onChange(event){if(kind!=='session')return;const input=event.target;
     if(input.name==='recap-task'){draft.taskId=input.value?Number(input.value):null;const task=model.catalog.tasks.find(t=>t.id===draft.taskId);draft.completed=task?.completed||false;const checkbox=content.querySelector('[data-session-completed]');checkbox.checked=draft.completed;checkbox.disabled=!task;content.querySelectorAll('[data-task-row]').forEach(row=>row.classList.toggle('is-selected',row.dataset.taskRow===input.value));}
@@ -268,10 +392,15 @@
   }
   document.addEventListener('click',event=>{const trigger=event.target.closest?.('[data-open-daily-tasks],[data-open-plan-integration],[data-native-report-back],[data-native-report-tasks]');if(!trigger||!owner())return;if(trigger.matches('[data-native-report-back]'))window.DailyReport?.close();else if(trigger.matches('[data-native-report-tasks],[data-open-daily-tasks]'))openTasks(trigger);else if(!dialog?.contains(trigger))openIntegration(trigger);});
   document.addEventListener('click',event=>{
-    const button=event.target.closest?.('[data-home-task],[data-plan-refresh],[data-start-home-task]');
+    const button=event.target.closest?.('[data-home-task],[data-plan-refresh],[data-start-home-task],[data-home-add-toggle],[data-cancel-task-editor="home"]');
     if(!button||!owner())return;
     if(button.hasAttribute('data-home-task'))completeOverview(Number(button.dataset.homeTask));
-    else if(button.hasAttribute('data-start-home-task')){
+    else if(button.hasAttribute('data-home-add-toggle')){
+      homeAdding=!homeAdding;paintOverview();
+      if(homeAdding)$('[data-home-create-form] input[name=title]')?.focus();
+    }else if(button.matches('[data-cancel-task-editor="home"]')){
+      homeAdding=false;paintOverview();
+    }else if(button.hasAttribute('data-start-home-task')){
       if(!canStartTask())return;
       const id=Number(button.dataset.startHomeTask);
       launchTaskId=launchTaskId===id?null:id;paintOverview();
@@ -279,14 +408,15 @@
     }else refreshOverview();
   });
   document.addEventListener('submit',event=>{
-    if(!event.target.matches('[data-task-launch-form]'))return;
-    event.preventDefault();startOverviewTask(event.target);
+    if(event.target.matches('[data-task-launch-form]')){event.preventDefault();startOverviewTask(event.target);}
+    else if(event.target.matches('[data-home-create-form]')){event.preventDefault();createTaskFromHome(event.target);}
   });
   document.addEventListener('change',event=>{
     const select=event.target;
     if(select.matches('[data-task-launch-form] select[name=item]'))select.form.elements.minutes.value=select.selectedOptions[0]?.dataset.minutes||'';
   });
   window.addEventListener('dashboard:viewport',placeOverview);
+  window.addEventListener('resize',placeOverview);
   document.addEventListener('dashboard:updated',event=>{latest=event.detail;install();refreshOverview();});
   document.addEventListener('DOMContentLoaded',()=>{install();refreshOverview();window.DashboardClock?.subscribe('app-pages',tick);});
   document.addEventListener('DOMContentLoaded',()=>{

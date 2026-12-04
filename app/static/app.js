@@ -958,13 +958,17 @@
 
   function selectInsightView(name) {
     const summaryAvailable = state.summaryCharts.length > 0;
-    state.insightView = ["investment", "comparison", "summary"].includes(name) && (name !== "summary" || summaryAvailable) ? name : "comparison";
+    const planAvailable = Boolean($("#app-plan-tab") && (window.MutsumiViewport?.wide ?? window.innerWidth >= 900));
+    state.insightView = ["investment", "comparison", "summary", "daily-plan"].includes(name)
+      && (name !== "summary" || summaryAvailable) && (name !== "daily-plan" || planAvailable) ? name : "comparison";
     ["investment", "comparison", "summary"].forEach((view) => {
       const target = $(view === "investment" ? "#focus-investment-view" : view === "comparison" ? "#focus-comparison-view" : "#focus-summary");
       if (target) target.hidden = state.insightView !== view;
     });
+    const plan = $("#app-home-plan");
+    if (plan) plan.hidden = planAvailable && state.insightView !== "daily-plan";
     document.querySelectorAll("[data-insight-view]").forEach((button) => {
-      button.hidden = button.dataset.insightView === "summary" && !summaryAvailable;
+      button.hidden = button.dataset.insightView === "summary" && !summaryAvailable || button.dataset.insightView === "daily-plan" && !planAvailable;
       const selected = button.dataset.insightView === state.insightView;
       button.classList.toggle("is-active", selected);
       button.setAttribute("aria-selected", String(selected));
@@ -1568,11 +1572,11 @@
     });
   }
 
-  async function startFocusItem(focusItemId, plannedMinutes = 0) {
+  async function startFocusItem(focusItemId, plannedMinutes = 0, dailyTaskId = null) {
     if (!canManageOwnFocus() || state.starting || state.settling) return false;
     state.starting = true;
     try {
-      const session = await api("/api/focus/start", { method: "POST", body: JSON.stringify({ focus_item_id: Number(focusItemId), mode: "专注", planned_minutes: plannedMinutes, client_token: createClientToken() }) });
+      const session = await api("/api/focus/start", { method: "POST", body: JSON.stringify({ focus_item_id: Number(focusItemId), mode: "专注", planned_minutes: plannedMinutes, client_token: createClientToken(), ...(dailyTaskId === null ? {} : { daily_task_id: dailyTaskId }) }) });
       rememberFocusItem(focusItemId);
       state.recentlyEnded = null;
       const today = state.dashboard?.focus?.today || [];
@@ -2780,9 +2784,12 @@
     bindActivitySwitch();
     bindQuickScore();
     bindInvestmentRange();
-    document.querySelectorAll("[data-insight-view]").forEach((button) => button.addEventListener("click", () => selectInsightView(button.dataset.insightView)));
+    document.querySelectorAll("[data-insight-view]:not(#app-plan-tab)").forEach((button) => button.addEventListener("click", () => selectInsightView(button.dataset.insightView)));
     window.DashboardController = {
       getData: () => state.dashboard,
+      selectInsightView,
+      startTaskFocus: (itemId, minutes, taskId) => startFocusItem(itemId, minutes, taskId),
+      confirm: requestConfirmation,
       isSettlementBusy: () => state.settling,
       canCancelSettlement,
       cancelDailySettlement,

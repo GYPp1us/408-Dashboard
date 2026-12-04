@@ -252,3 +252,17 @@ html.native-app[data-viewport-mode="wide"] #app-task-page[data-page-kind="sessio
   html.native-app[data-viewport-mode="wide"] #app-task-page[data-page-kind="session"] .app-complete-toggle { padding-block:6px; }
   html.native-app[data-viewport-mode="wide"] #app-task-page[data-page-kind="session"] .app-complete-toggle small { display:none; }
 }
+
+.app-task-create-card { padding:12px; }
+.app-task-editor { display:grid; gap:8px; width:100%; }
+.app-task-editor.is-compact { padding:8px; margin-bottom:8px; border:1px solid var(--line); border-radius:7px; background:var(--surface-soft, rgba(127,127,127,.05)); }
+.app-task-editor-row { display:grid; grid-template-columns:minmax(0,1fr) 92px; gap:6px; }
+.app-task-editor-row:nth-child(2) { grid-template-columns:minmax(110px,.9fr) minmax(0,1.1fr); }
+.app-task-editor.is-compact .app-task-editor-row:nth-child(2) { grid-template-columns:minmax(0,1fr); }
+.app-task-editor input,.app-task-editor select { width:100%; min-width:0; height:32px; padding:0 8px; border:1px solid var(--line); border-radius:6px; background:var(--surface); color:var(--ink); font:inherit; font-size:12px; }
+.app-task-editor-actions { display:flex; justify-content:flex-end; gap:6px; }
+.app-task-actions { display:inline-flex; align-items:center; gap:2px; flex-shrink:0; }
+.app-task-actions .ui-button { min-height:28px; padding:2px 6px; font-size:11px; }
+.app-task-delete { color:var(--muted); }
+.app-task-delete:hover { color:#b84237; }
+.app-task-row.is-editing { display:block; padding:10px; }

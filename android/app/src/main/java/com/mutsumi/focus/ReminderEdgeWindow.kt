@@ -11,10 +11,7 @@ import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.graphics.RectF
-import android.hardware.input.InputManager
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -37,18 +34,16 @@ internal class ReminderEdgeWindow(private val context: Context, private val onCh
     private var phase: String? = null
     private var styleKey = ""
     private var color = PopupReminderPolicy.WAITING_COLOR
-    private var dashboardVisible = false
     private var duration = 0
     private var question: ReminderQuestion? = null
     private var reviewing = false
     private var bankSyncFailed = false
 
-    fun update(key: String?, signalColor: Int, accent: Int, appVisible: Boolean) {
+    fun update(key: String?, signalColor: Int, accent: Int, @Suppress("UNUSED_PARAMETER") appVisible: Boolean) {
         if (key == null || phase != key) dismiss()
         phase = key
         if (key == null) return
         color = signalColor
-        dashboardVisible = appVisible
         val specific = if (Settings.canDrawOverlays(context)) context else FocusAccessibilityService.connectedContext()
         if (specific == null) { dismiss(); return }
         val type = if (specific === context) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -57,7 +52,6 @@ internal class ReminderEdgeWindow(private val context: Context, private val onCh
         val horizontal = config.orientation == Configuration.ORIENTATION_LANDSCAPE
         val layout = "$type:$horizontal:$accent:${config.screenWidthDp}:${config.screenHeightDp}:${config.fontScale}"
         if (layout == styleKey && sheet != null) {
-            if (!appVisible) sheet?.releaseDashboardTouch()
             sheet?.feedback()
             return
         }
@@ -74,19 +68,19 @@ internal class ReminderEdgeWindow(private val context: Context, private val onCh
         sheet?.remove(); sheet = null; phase = null; styleKey = ""
         duration = 0; question = null; reviewing = false; bankSyncFailed = false
     }
-    fun trackDashboardTouch(event: MotionEvent, claim: (MotionEvent) -> Unit) { sheet?.dashboardTouch(event, claim) }
 
     private inner class Sheet(private val ui: ReminderUi, private val type: Int, private val horizontal: Boolean) {
         private val wm = ui.context.getSystemService(WindowManager::class.java)
         private val config = ui.context.resources.configuration
         private val density = ui.context.resources.displayMetrics.density
         private val grip = ui.dp(56)
-        private val handleLength = ui.dp(168)
+        private val handleLength = ui.dp(140)
         private val gap = ui.dp(8)
-        private val thickness = ui.dp(16)
+        private val thickness = ui.dp(28)
         private val cardWidth = (ui.dp(config.screenWidthDp) - grip - gap * 2).coerceIn(ui.dp(150), ui.dp(if (horizontal) 550 else 330))
         private val maxHeight = (ui.dp(config.screenHeightDp) - ui.dp(44) - if (horizontal) grip else 0).coerceAtLeast(ui.dp(100))
         private var panelHeight = 1
+        private var currentPanel: View? = null
         private var shown = 0f
         private var animator: ValueAnimator? = null
         private var animating = false
@@ -99,7 +93,9 @@ internal class ReminderEdgeWindow(private val context: Context, private val onCh
         private var sheetAttached = false
         private var collapsedAttached = false
         private val gesture = Gesture()
-        private val folded = Bar()
+        private val folded = Bar().apply {
+            setOnTouchListener { _, event -> gesture.touch(event, 1, allowMove = true); true }
+        }
         private val openBar = Bar().apply {
             setOnTouchListener { _, event -> gesture.touch(event, 1, allowMove = true); true }
         }
@@ -123,11 +119,7 @@ internal class ReminderEdgeWindow(private val context: Context, private val onCh
         }.apply { clipChildren = true; addView(moving) }
         private val panelParams = params(1, 1, "Focus reminder choices")
         private val visualParams = params(if (horizontal) handleLength else thickness,
-            if (horizontal) thickness else handleLength, "Focus reminder edge").apply {
-            flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            if (type == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY && Build.VERSION.SDK_INT >= 31)
-                alpha = ui.context.getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch
-        }
+            if (horizontal) thickness else handleLength, "Focus reminder edge")
 
         @Suppress("DEPRECATION")
         private fun crossSpace(): Int {
@@ -196,11 +188,12 @@ internal class ReminderEdgeWindow(private val context: Context, private val onCh
                 } else if (selected == null) {
                     ui.add(this, ui.label("稍后提醒", 17f, bold = true), 2)
                     ui.delayChoices(this, prefs, compact = true, canHold = { opened && sheet === this@Sheet },
-                        onChoose = { choose(it) }, onExtraMinute = { choose(1, true) })
-                } else if (reviewing) ui.revealedAnswer(this, selected, compact = true)
+                        onChoose = { choose(it) }, onExtraMinute = { choose(PopupReminderPolicy.EXTRA_DELAY_MINUTES, true) })
+                } else if (reviewing) ui.revealedAnswer(this, selected, compact = true, onHeightChanged = ::remeasurePanel)
                 else {
                     ui.add(this, ui.label("答对一题，延迟提醒", 16f, bold = true), 2)
-                    ui.quiz(this, selected, compact = true, wide = horizontal && config.fontScale <= 1.25f) { index ->
+                    ui.quiz(this, selected, compact = true, wide = horizontal && config.fontScale <= 1.25f,
+                        onHeightChanged = ::remeasurePanel) { index ->
                         if (question !== selected || reviewing) return@quiz
                         if (index != selected.answer) { reviewing = true; populate(); position(extent) }
                         else {
@@ -218,6 +211,7 @@ internal class ReminderEdgeWindow(private val context: Context, private val onCh
                 }
             }, onChangeDuration = ::changeDuration) else ScrollView(ui.context).apply { isFillViewport = true; addView(body) }
             panel.background = ui.surface(Color.WHITE, 8, ui.border); panel.clipToOutline = true
+            currentPanel = panel
             panel.measure(View.MeasureSpec.makeMeasureSpec(cardWidth, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST))
             panelHeight = panel.measuredHeight.coerceAtLeast(1)
@@ -231,6 +225,28 @@ internal class ReminderEdgeWindow(private val context: Context, private val onCh
                 if (horizontal) Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL else Gravity.LEFT or Gravity.CENTER_VERTICAL))
             panelParams.width = totalWidth; panelParams.height = totalHeight
             updateCross()
+        }
+
+        private fun remeasurePanel() {
+            val panel = currentPanel ?: return
+            if (sheet !== this) return
+            panel.measure(View.MeasureSpec.makeMeasureSpec(cardWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST))
+            val nextHeight = panel.measuredHeight.coerceAtLeast(1)
+            if (nextHeight == panelHeight) return
+            panelHeight = nextHeight
+            val totalWidth = cardWidth + if (horizontal) 0 else grip
+            val totalHeight = panelHeight + if (horizontal) grip else 0
+            moving.layoutParams = FrameLayout.LayoutParams(totalWidth, totalHeight)
+            panel.layoutParams = FrameLayout.LayoutParams(cardWidth, panelHeight).apply { if (!horizontal) leftMargin = grip }
+            openBar.layoutParams = FrameLayout.LayoutParams(
+                if (horizontal) minOf(cardWidth, handleLength) else grip,
+                if (horizontal) grip else minOf(panelHeight, handleLength),
+                if (horizontal) Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL else Gravity.LEFT or Gravity.CENTER_VERTICAL,
+            )
+            panelParams.width = totalWidth; panelParams.height = totalHeight
+            updateCross()
+            if (opened && !animating && gesture.tracker == null) position(extent)
         }
 
         private fun updateCross() {
@@ -278,10 +294,6 @@ internal class ReminderEdgeWindow(private val context: Context, private val onCh
             }
         }
 
-        fun dashboardTouch(event: MotionEvent, claim: (MotionEvent) -> Unit) {
-            if (dashboardVisible) gesture.touch(event, 0, allowMove = true, claim = claim)
-        }
-        fun releaseDashboardTouch() { if (gesture.fromDashboard) gesture.cancel() }
         fun feedback() {
             folded.invalidate(); openBar.invalidate()
         }
@@ -295,7 +307,7 @@ internal class ReminderEdgeWindow(private val context: Context, private val onCh
         private inner class Bar : View(ui.context) {
             private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
             private val rect = RectF()
-            init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES; contentDescription = "专注提醒，拖动展开或收起" }
+            init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES; contentDescription = "专注提醒，点按或拖动展开" }
             override fun onDraw(canvas: Canvas) {
                 val engaged = gesture.activated || animating
                 val halfWidth = ui.dp(if (engaged) 3 else 2).toFloat()
@@ -321,9 +333,9 @@ internal class ReminderEdgeWindow(private val context: Context, private val onCh
                     gesture.drag == EdgeDrag.REPOSITION -> "正在移动提醒条"
                     gesture.drag == EdgeDrag.PULL -> "正在拖动提醒卡"
                     animating -> if (opened) "正在展开提醒卡" else "正在收起提醒卡"
-                    gesture.activated -> "提醒条已激活"
-                    opened -> "向外拖动收起提醒卡"
-                    else -> "向内拖动展开提醒卡"
+                    gesture.activated -> "提醒条已按下"
+                    opened -> "点按或向外拖动收起提醒卡"
+                    else -> "点按或向内拖动展开提醒卡"
                 }
             }
             override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
@@ -339,22 +351,11 @@ internal class ReminderEdgeWindow(private val context: Context, private val onCh
         }
 
         private inner class Gesture {
-            private val handler = Handler(Looper.getMainLooper())
-            private var initialTouch: MotionEvent? = null
-            private var claimDashboard: ((MotionEvent) -> Unit)? = null
-            private val activate = Runnable {
-                val event = initialTouch ?: return@Runnable
-                activated = true
-                claimDashboard?.invoke(event)
-                folded.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                feedback()
-            }
             var tracker: VelocityTracker? = null
                 private set
             var drag: EdgeDrag? = null
                 private set
             private var source = -1
-            val fromDashboard get() = source == 0
             var activated = false
                 private set
             private var startAxis = 0f
@@ -365,38 +366,20 @@ internal class ReminderEdgeWindow(private val context: Context, private val onCh
             private var startedOpen = false
             private fun axis(event: MotionEvent) = if (horizontal) event.rawY else -event.rawX
             private fun cross(event: MotionEvent) = if (horizontal) event.rawX else event.rawY
-            fun touch(event: MotionEvent, origin: Int, allowMove: Boolean, claim: ((MotionEvent) -> Unit)? = null): Boolean {
+            fun touch(event: MotionEvent, origin: Int, allowMove: Boolean): Boolean {
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                     // A child ScrollView may take its UP/CANCEL after the card contents are replaced.
                     // A new pointer sequence always owns a fresh tracker.
                     release()
-                    if (origin == 0) {
-                        if (shown > 0 || !folded.isLaidOut) return false
-                        val location = IntArray(2); folded.getLocationOnScreen(location)
-                        val halfLong = ui.dp(48)
-                        val halfShort = thickness / 2
-                        val x = location[0] + folded.width / 2f
-                        val y = location[1] + folded.height / 2f
-                        if (abs(event.rawX - x) > (if (horizontal) halfLong else halfShort) ||
-                            abs(event.rawY - y) > (if (horizontal) halfShort else halfLong)) return false
-                        initialTouch = MotionEvent.obtain(event)
-                        claimDashboard = claim
-                        handler.postAtTime(activate, event.eventTime + 500)
-                    }
                     animator?.cancel()
                     source = origin; startAxis = axis(event); startCross = cross(event); startOffset = shown
                     startCrossOffset = crossOffset; startTime = event.eventTime; startedOpen = opened
                     tracker = VelocityTracker.obtain()
-                    activated = origin != 0
+                    activated = origin == 1
                     record(event); feedback()
                     return false
                 }
                 if (tracker == null || source != origin) return false
-                if (!activated) {
-                    val moved = maxOf(abs(axis(event) - startAxis), abs(cross(event) - startCross))
-                    if (event.actionMasked != MotionEvent.ACTION_MOVE || moved > ui.dp(6)) release()
-                    return false
-                }
                 if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN || event.actionMasked == MotionEvent.ACTION_CANCEL) {
                     return cancel()
                 }
@@ -404,7 +387,7 @@ internal class ReminderEdgeWindow(private val context: Context, private val onCh
                 val pull = axis(event) - startAxis
                 val along = cross(event) - startCross
                 if (drag == null) {
-                    val candidate = EdgeSheetMotion.drag(pull, along, ui.dp(4))
+                    val candidate = EdgeSheetMotion.drag(pull, along, ui.dp(6))
                     if (allowMove || candidate == EdgeDrag.PULL && pull < 0) drag = candidate
                 }
                 when (drag) {
@@ -424,10 +407,17 @@ internal class ReminderEdgeWindow(private val context: Context, private val onCh
                     if (BuildConfig.DEBUG) android.util.Log.d("FocusEdgeGesture",
                         "release source=$source drag=$drag pull=$pull elapsed=${event.eventTime - startTime} velocity=$velocity shown=$shown extent=$extent speed=$speed")
                     val current = drag
+                    val wasBar = source == 1
                     release()
                     if (current == EdgeDrag.REPOSITION && crossLimit > 0) prefs.saveEdgePosition(horizontal, crossOffset.toFloat() / crossLimit)
-                    if (current == EdgeDrag.PULL) settle(EdgeSheetMotion.opens(shown, extent, speed, startedOpen, density), speed)
-                    else settle(startedOpen, 0f)
+                    when {
+                        current == EdgeDrag.PULL -> settle(EdgeSheetMotion.opens(shown, extent, speed, startedOpen, density), speed)
+                        current == null && wasBar -> {
+                            (if (startedOpen) openBar else folded).performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            settle(!startedOpen, 0f)
+                        }
+                        else -> settle(startedOpen, 0f)
+                    }
                 }
                 return claimed
             }
@@ -444,8 +434,6 @@ internal class ReminderEdgeWindow(private val context: Context, private val onCh
                 return claimed
             }
             fun release() {
-                handler.removeCallbacks(activate)
-                initialTouch?.recycle(); initialTouch = null; claimDashboard = null
                 tracker?.recycle(); tracker = null; drag = null; source = -1; activated = false
                 feedback()
             }

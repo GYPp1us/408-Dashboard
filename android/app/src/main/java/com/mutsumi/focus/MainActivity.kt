@@ -39,7 +39,6 @@ class MainActivity : ComponentActivity() {
     private lateinit var contentRoot: FrameLayout
     private var receiverRegistered = false
     private var backInFlight = false
-    private var reminderDragClaimed = false
     private var cacheFallbackUrl: String? = null
     private var cacheFallbackPending = false
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -86,24 +85,6 @@ class MainActivity : ComponentActivity() {
         webView.post {
             if (hasTrustedDocument()) webView.evaluateJavascript("window.MutsumiWeb?.refresh?.()", null)
         }
-    }
-
-    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) reminderDragClaimed = false
-        FocusService.trackDashboardEdge(event, ::claimReminderDrag)
-        if (!reminderDragClaimed) return super.dispatchTouchEvent(event)
-        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-            reminderDragClaimed = false
-        }
-        return true
-    }
-
-    private fun claimReminderDrag(down: MotionEvent) {
-        if (reminderDragClaimed) return
-        reminderDragClaimed = true
-        val cancel = MotionEvent.obtain(down)
-        cancel.action = MotionEvent.ACTION_CANCEL
-        try { super.dispatchTouchEvent(cancel) } finally { cancel.recycle() }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -239,6 +220,7 @@ class MainActivity : ComponentActivity() {
                     "/static/dashboard-clock.js" -> "dashboard-clock.js"
                     "/static/status-icons.js" -> "status-icons.js"
                     "/static/paper-tape.js" -> "paper-tape.js"
+                    "/static/drawer-gestures.js" -> "drawer-gestures.js"
                     "/static/app-pages.js" -> "app-pages.js"
                     "/static/app-pages.css" -> "app-pages.css"
                     "/static/daily-report.js" -> "daily-report.js"
@@ -251,7 +233,7 @@ class MainActivity : ComponentActivity() {
                     else -> return null
                 }
                 return WebResourceResponse(if (asset.endsWith(".css")) "text/css" else "application/javascript",
-                    "UTF-8", 200, "OK", mapOf("Cache-Control" to "no-store"), if (asset == "app.js") java.io.SequenceInputStream(java.util.Collections.enumeration(listOf("dashboard-clock.js", "status-icons.js", "paper-tape.js", "app-pages.js", "friends.js", "app.js").map { assets.open("dashboard/$it") }))
+                    "UTF-8", 200, "OK", mapOf("Cache-Control" to "no-store"), if (asset == "app.js") java.io.SequenceInputStream(java.util.Collections.enumeration(listOf("dashboard-clock.js", "status-icons.js", "paper-tape.js", "drawer-gestures.js", "app-pages.js", "friends.js", "app.js").map { assets.open("dashboard/$it") }))
                     else assets.open("dashboard/$asset"))
             }
 
