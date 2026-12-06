@@ -44,6 +44,7 @@ internal class PopupReminderStore(private val prefs: SharedPreferences) {
     private fun edgePositionKey(horizontal: Boolean) = if (horizontal) "edge_position_landscape" else "edge_position_portrait"
 
     val muteUntil: Long get() = prefs.getLong("mute_until", 0)
+    val muteStartedAt: Long get() = prefs.getLong("mute_started_at", 0)
     fun muted(now: Long) = now < muteUntil
     fun beginPhase(key: String) {
         if (prefs.getString("delay_phase", "") == key) return
@@ -56,14 +57,18 @@ internal class PopupReminderStore(private val prefs: SharedPreferences) {
         if (extraMinute && minutes != PopupReminderPolicy.EXTRA_DELAY_MINUTES) return false
         val bonus = extraMinute
         if (bonus && !minuteDelayAvailable || !bonus && (!freeDelayAvailable || minutes !in muteOptions)) return false
+        val existingUntil = muteUntil
+        val startedAt = if (existingUntil > now && muteStartedAt in 1 until existingUntil) muteStartedAt else now
         prefs.edit().putBoolean(if (bonus) "minute_delay_used" else "free_delay_used", true)
-            .putLong("mute_until", maxOf(now, muteUntil) + minutes * 60_000L)
+            .putLong("mute_started_at", startedAt)
+            .putLong("mute_until", maxOf(now, existingUntil) + minutes * 60_000L)
             .remove("pending").remove("returning").apply()
         return true
     }
     fun mute(minutes: Int, now: Long) {
         if (minutes !in muteOptions) return
-        prefs.edit().putLong("mute_until", now + minutes * 60_000L).remove("pending").remove("returning").apply()
+        prefs.edit().putLong("mute_started_at", now)
+            .putLong("mute_until", now + minutes * 60_000L).remove("pending").remove("returning").apply()
     }
     val pending: String get() = prefs.getString("pending", "").orEmpty()
     val returning: Boolean get() = prefs.getBoolean("returning", false)
@@ -73,7 +78,7 @@ internal class PopupReminderStore(private val prefs: SharedPreferences) {
 
     val accountGeneration: Long get() = prefs.getLong("account_generation", 0)
     fun clearAccount() {
-        prefs.edit().remove("pending").remove("returning").remove("mute_until").remove("bank")
+        prefs.edit().remove("pending").remove("returning").remove("mute_until").remove("mute_started_at").remove("bank")
             .remove("delay_phase").remove("free_delay_used").remove("minute_delay_used")
             .putLong("account_generation", accountGeneration + 1).apply()
     }

@@ -76,8 +76,8 @@ class PermissionSetupActivity : Activity() {
             openSafely(Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
         }
         val reminders = card("弹出式提醒")
-        label(reminders, "开盘期间，未专注时持续显示边缘条。橙色表示等待，紫色表示一分钟内即将提醒。")
-        label(reminders, "点按或向内拖动边缘色带展开，展开后向外滑出收起，沿边缘拖动可调整位置。")
+        label(reminders, "开盘期间，未专注时持续显示边缘条。橙色表示等待，紫色表示一分钟内即将提醒，灰色部分表示剩余不提醒时间。")
+        label(reminders, "向内拖动边缘色带展开，展开后向外滑出收起，沿边缘拖动可调整位置。")
         if (popup.pending.isBlank()) toggle(reminders, "启用边缘提示与全屏提醒", popup.enabled) {
             popup.enabled = it
             FocusService.reminderSettingsChanged(this)

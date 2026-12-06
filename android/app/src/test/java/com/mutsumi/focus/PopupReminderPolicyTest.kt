@@ -207,4 +207,62 @@ class PopupReminderPolicyTest {
         assertTrue(reviewHtml.contains("\"mode\":\"review\""))
         assertTrue(reviewHtml.contains("\"answerLetter\":\"B\""))
     }
+
+    @Test fun `virtual katex origin serves index and local assets while rejecting external or traversal urls`() {
+        assertTrue(ReminderKatexView.isIndexUrl(ReminderKatexView.INDEX_URL))
+        assertTrue(ReminderKatexView.isIndexUrl("${ReminderKatexView.INDEX_URL}?v=1"))
+        assertFalse(ReminderKatexView.isIndexUrl("data:text/html,hello"))
+
+        assertEquals("katex.min.css", ReminderKatexView.resolveAssetPath("${ReminderKatexView.BASE_URL}katex.min.css"))
+        assertEquals("text/css", ReminderKatexView.mimeTypeFor("katex.min.css"))
+        assertEquals("application/javascript", ReminderKatexView.mimeTypeFor("katex.min.js"))
+        assertEquals("font/woff2", ReminderKatexView.mimeTypeFor("fonts/KaTeX_Main-Regular.woff2"))
+
+        assertNull(ReminderKatexView.resolveAssetPath("https://example.com/katex.min.js"))
+        assertNull(ReminderKatexView.resolveAssetPath("file:///android_asset/katex/katex.min.js"))
+        assertNull(ReminderKatexView.resolveAssetPath("${ReminderKatexView.BASE_URL}../secret.txt"))
+        assertNull(ReminderKatexView.mimeTypeFor("evil.html"))
+
+        val assetRoot = java.io.File("src/main/assets/katex")
+        assertTrue(java.io.File(assetRoot, "katex.min.css").isFile)
+        assertTrue(java.io.File(assetRoot, "katex.min.js").isFile)
+        assertTrue(java.io.File(assetRoot, "auto-render.min.js").isFile)
+        assertTrue(java.io.File(assetRoot, "fonts/KaTeX_Main-Regular.woff2").isFile)
+    }
+
+    @Test fun `edge bar stays visible during active drag and taps never pop the card open`() {
+        assertEquals(44, EdgeSheetMotion.peekExtent(edgeCenterInset = 30, handleGutter = 28))
+        assertTrue(EdgeSheetMotion.foldedVisible(shown = 0f, ownsFoldedTouch = false))
+        assertTrue(EdgeSheetMotion.foldedVisible(shown = 140f, ownsFoldedTouch = true))
+        assertFalse(EdgeSheetMotion.foldedVisible(shown = 140f, ownsFoldedTouch = false))
+
+        // Pure tap when collapsed must stay collapsed
+        assertFalse(EdgeSheetMotion.targetOpenAfterRelease(null, 0f, 300f, 0f, startedOpen = false, density = 1f))
+        // Pure tap when already open keeps open state
+        assertTrue(EdgeSheetMotion.targetOpenAfterRelease(null, 300f, 300f, 0f, startedOpen = true, density = 1f))
+        // Sufficient drag pull opens the card
+        assertTrue(EdgeSheetMotion.targetOpenAfterRelease(EdgeDrag.PULL, 150f, 300f, 0f, startedOpen = false, density = 1f))
+        // Reposition along the edge never pops the card open
+        assertFalse(EdgeSheetMotion.targetOpenAfterRelease(EdgeDrag.REPOSITION, 0f, 300f, 0f, startedOpen = false, density = 1f))
+    }
+
+    @Test fun `countdown remaining fraction tracks both default wait and explicit mute periods`() {
+        val start = at("09:00:00")
+        val paused = FocusRuntimeState(mode = FocusMode.PAUSED, pausedAtEpochMs = start, sessionId = 9)
+        val w0 = PopupReminderPolicy.window(paused, schedule, at("09:00:00"), 0, 12, 20)!!
+        assertEquals(1.0f, PopupReminderPolicy.remainingFraction(w0.startAt, w0.dueAt, at("09:00:00"))!!, 0.001f)
+        assertEquals(0.5f, PopupReminderPolicy.remainingFraction(w0.startAt, w0.dueAt, at("09:06:00"))!!, 0.001f)
+        assertEquals(0.0f, PopupReminderPolicy.remainingFraction(w0.startAt, w0.dueAt, at("09:12:00"))!!, 0.001f)
+
+        val store = PopupReminderStore(MemoryPreferences())
+        store.beginPhase(w0.key)
+        store.mute(30, at("09:10:00"))
+        val wm = PopupReminderPolicy.window(paused, schedule, at("09:25:00"), store.muteUntil, 12, 20, store.muteStartedAt)!!
+        assertEquals(at("09:10:00"), wm.startAt)
+        assertEquals(at("09:40:00"), wm.dueAt)
+        assertEquals(0.5f, PopupReminderPolicy.remainingFraction(wm.startAt, wm.dueAt, at("09:25:00"))!!, 0.001f)
+
+        val disabled = PopupReminderPolicy.window(paused, schedule, at("09:05:00"), 0, 0, 20)!!
+        assertNull(PopupReminderPolicy.remainingFraction(disabled.startAt, disabled.dueAt, at("09:05:00")))
+    }
 }

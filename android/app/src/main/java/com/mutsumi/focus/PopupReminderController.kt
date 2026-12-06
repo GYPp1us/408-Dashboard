@@ -29,7 +29,7 @@ internal class PopupReminderController(private val context: Context) {
 
     fun update(state: FocusRuntimeState, schedule: IslandContext, now: Long, accent: Int, appVisible: Boolean) {
         val window = if (prefs.enabled) PopupReminderPolicy.window(state, schedule, now,
-            prefs.muteUntil, prefs.pauseMinutes, prefs.idleMinutes) else null
+            prefs.muteUntil, prefs.pauseMinutes, prefs.idleMinutes, prefs.muteStartedAt) else null
         window?.let { prefs.beginPhase(it.key) }
         nextUpdateAt = window?.dueAt?.let { due ->
             when { now < due - PopupReminderPolicy.LEAD_MS -> due - PopupReminderPolicy.LEAD_MS
@@ -46,7 +46,14 @@ internal class PopupReminderController(private val context: Context) {
         }
         val pending = prefs.pending.isNotBlank()
         val surfaceKey = window?.key?.takeIf { !pending && interactive && !ReminderActivity.visible() }
-        edge.update(surfaceKey, if (window?.imminent == true) PopupReminderPolicy.IMMINENT_COLOR else PopupReminderPolicy.WAITING_COLOR, accent, appVisible)
+        edge.update(
+            surfaceKey,
+            if (window?.imminent == true) PopupReminderPolicy.IMMINENT_COLOR else PopupReminderPolicy.WAITING_COLOR,
+            accent,
+            appVisible,
+            window?.startAt,
+            window?.dueAt,
+        )
         if (!pending || ReminderActivity.visible() || (prefs.returning && appVisible)) {
             clearFallback()
             return

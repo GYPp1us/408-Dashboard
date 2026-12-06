@@ -26,6 +26,13 @@ internal class ReminderUi(val context: Context, val accent: Int) {
         setColor(background); cornerRadius = dp(radius).toFloat()
         if (stroke != null) setStroke(dp(1), stroke)
     }
+    fun edgeSurface(background: Int, radius: Int = 12, horizontal: Boolean, stroke: Int? = null) = GradientDrawable().apply {
+        setColor(background)
+        val r = dp(radius).toFloat()
+        cornerRadii = if (horizontal) floatArrayOf(0f, 0f, 0f, 0f, r, r, r, r)
+            else floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r)
+        if (stroke != null) setStroke(dp(1), stroke)
+    }
     fun label(value: String, size: Float = 15f, color: Int = ink, bold: Boolean = false) = TextView(context).apply {
         text = value; textSize = size; setTextColor(color)
         typeface = Typeface.create("serif", if (bold) Typeface.BOLD else Typeface.NORMAL)

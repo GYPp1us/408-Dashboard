@@ -20,7 +20,9 @@ import kotlin.math.roundToInt
 
 /**
  * Offline, read-only KaTeX renderer for reminder quiz prompts, options and answer review.
- * All question content is passed as JSON and inserted as text nodes before KaTeX runs.
+ * Serves the rendered HTML document and bundled assets from a virtual local origin
+ * (`https://katex.local/`) via `shouldInterceptRequest`, blocking all external traffic
+ * while avoiding `data:` and `file://` WebView restrictions.
  */
 internal class ReminderKatexView(
     context: Context,
@@ -31,6 +33,7 @@ internal class ReminderKatexView(
 ) : FrameLayout(context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val density = context.resources.displayMetrics.density
+    private val appAssets = context.applicationContext.assets
     private var desiredHeightPx = initialHeightPx.coerceAtLeast(1)
     private var webView: WebView? = null
     private var destroyed = false
@@ -39,7 +42,7 @@ internal class ReminderKatexView(
         val view = createWebView(context)
         webView = view
         addView(view, LayoutParams(LayoutParams.MATCH_PARENT, desiredHeightPx))
-        view.loadDataWithBaseURL(BASE_URL, html, "text/html", "UTF-8", null)
+        view.loadUrl(INDEX_URL)
     }
 
     @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
@@ -52,8 +55,10 @@ internal class ReminderKatexView(
         setOnLongClickListener { true }
         settings.apply {
             javaScriptEnabled = true
-            blockNetworkLoads = true
-            allowFileAccess = true
+            // Requests for the virtual origin must reach shouldInterceptRequest;
+            // every non-local URL is rejected there with 403 and never hits the network.
+            blockNetworkLoads = false
+            allowFileAccess = false
             allowContentAccess = false
             @Suppress("DEPRECATION")
             allowFileAccessFromFileURLs = false
@@ -69,13 +74,39 @@ internal class ReminderKatexView(
         addJavascriptInterface(Bridge(), "ReminderBridge")
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
-            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+
+            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse {
                 val url = request?.url?.toString().orEmpty()
-                if (url.startsWith(BASE_URL)) return null
-                return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                return serveLocalRequest(url)
             }
         }
     }
+
+    private fun serveLocalRequest(url: String): WebResourceResponse {
+        val noCache = mapOf("Cache-Control" to "no-store")
+        if (isIndexUrl(url)) {
+            val bytes = html.toByteArray(Charsets.UTF_8)
+            return WebResourceResponse("text/html", "UTF-8", 200, "OK", noCache, ByteArrayInputStream(bytes))
+        }
+        val assetPath = resolveAssetPath(url) ?: return forbiddenResponse()
+        val mime = mimeTypeFor(assetPath) ?: return forbiddenResponse()
+        val encoding = if (mime.startsWith("text/") || mime == "application/javascript") "UTF-8" else null
+        return runCatching {
+            val stream = appAssets.open("katex/$assetPath")
+            WebResourceResponse(mime, encoding, 200, "OK", noCache, stream)
+        }.getOrElse {
+            WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", noCache, ByteArrayInputStream(ByteArray(0)))
+        }
+    }
+
+    private fun forbiddenResponse() = WebResourceResponse(
+        "text/plain",
+        "UTF-8",
+        403,
+        "Forbidden",
+        mapOf("Cache-Control" to "no-store"),
+        ByteArrayInputStream(ByteArray(0)),
+    )
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val heightMode = MeasureSpec.getMode(heightMeasureSpec)
@@ -134,7 +165,29 @@ internal class ReminderKatexView(
     }
 
     companion object {
-        private const val BASE_URL = "file:///android_asset/katex/"
+        const val BASE_URL = "https://katex.local/"
+        const val INDEX_URL = "${BASE_URL}index.html"
+        private val SAFE_ASSET_PATH = Regex("^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
+
+        internal fun isIndexUrl(url: String): Boolean {
+            val clean = url.substringBefore('?').substringBefore('#')
+            return clean == INDEX_URL || clean == BASE_URL
+        }
+
+        internal fun resolveAssetPath(url: String): String? {
+            val clean = url.substringBefore('?').substringBefore('#')
+            if (!clean.startsWith(BASE_URL)) return null
+            val rel = clean.removePrefix(BASE_URL)
+            if (rel.isEmpty() || rel.contains("..") || !SAFE_ASSET_PATH.matches(rel)) return null
+            return rel
+        }
+
+        internal fun mimeTypeFor(assetPath: String): String? = when {
+            assetPath.endsWith(".css") -> "text/css"
+            assetPath.endsWith(".js") -> "application/javascript"
+            assetPath.endsWith(".woff2") -> "font/woff2"
+            else -> null
+        }
 
         private fun hex(color: Int): String = String.format("#%06x", color and 0xFFFFFF)
 
