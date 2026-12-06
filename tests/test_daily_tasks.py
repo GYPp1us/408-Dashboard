@@ -358,3 +358,57 @@ def test_manual_task_crud_coexists_with_agent_and_enforces_revision(env):
     guest = app.test_client()
     guest.get('/guest')
     assert guest.post('/api/daily-tasks', json={'title': '访客不可写'}).status_code == 403
+
+
+def test_tasks_created_after_market_close_roll_over_to_next_day(tmp_path, monkeypatch):
+    clock = {'now': datetime.fromisoformat('2026-10-24T21:59:00+08:00')}
+    for module in ['app.routes', 'app.daily_tasks', 'app.daily_task_push']:
+        attr = '_now' if module == 'app.routes' else 'current_time'
+        monkeypatch.setattr(module + '.' + attr, lambda zone='UTC': clock['now'].astimezone(ZoneInfo(zone)))
+    app = create_app({'TESTING': True, 'DATABASE': str(tmp_path/'close-rollover.sqlite3'), 'SECRET_KEY': 'test', 'ADMIN_PASSWORD': 'test-password', 'COOKIE_SECURE': False})
+    client = app.test_client()
+    assert client.post('/login', data={'password': 'test-password'}).status_code == 302
+    details = client.post('/api/daily-plan-reporter/connection').get_json()
+    report_path = urlsplit(details['report_url']).path
+
+    # Before market close (21:59 < 22:00): defaults to today (2026-10-24)
+    before = client.post('/api/daily-tasks', json={'title': '收盘前复盘'}).get_json()
+    assert before['date'] == '2026-10-24'
+    assert before['after_close'] is False
+    assert before['default_create_date'] == '2026-10-24'
+
+    # At market close (22:00 >= 22:00): manual & agent creations without explicit date roll to tomorrow (2026-10-25)
+    clock['now'] = datetime.fromisoformat('2026-10-24T22:00:00+08:00')
+    today_catalog = client.get('/api/daily-tasks').get_json()
+    assert today_catalog['date'] == '2026-10-24'
+    assert today_catalog['after_close'] is True
+    assert today_catalog['tomorrow_date'] == '2026-10-25'
+    assert today_catalog['default_create_date'] == '2026-10-25'
+
+    manual_after = client.post('/api/daily-tasks', json={'title': '明日数学套卷'})
+    assert manual_after.status_code == 201
+    manual_payload = manual_after.get_json()
+    assert manual_payload['date'] == '2026-10-25'
+    assert manual_payload['task']['plan_date'] == '2026-10-25'
+
+    agent_after = client.post(report_path, json={'tasks': [{'title': '明日英语阅读'}]})
+    assert agent_after.status_code == 200
+    assert agent_after.get_json()['date'] == '2026-10-25'
+    assert agent_after.get_json()['total'] == 2
+
+    # Today's catalog still has only today's task (settlement stays accurate!)
+    assert client.get('/api/daily-tasks').get_json()['total'] == 1
+    assert client.get('/api/daily-tasks?date=2026-10-25').get_json()['total'] == 2
+
+    # Explicit date is still honored even after close
+    explicit_today = client.post('/api/daily-tasks', json={'title': '补记今日项', 'date': '2026-10-24'})
+    assert explicit_today.status_code == 201
+    assert explicit_today.get_json()['date'] == '2026-10-24'
+    assert explicit_today.get_json()['total'] == 2
+
+    # Custom library_close setting (e.g. 21:00) is honored
+    assert client.patch('/api/settings', json={'library_close': '21:00'}).status_code == 200
+    clock['now'] = datetime.fromisoformat('2026-10-24T21:15:00+08:00')
+    custom_after = client.post('/api/daily-tasks', json={'title': '自定义收盘后任务'})
+    assert custom_after.status_code == 201
+    assert custom_after.get_json()['date'] == '2026-10-25'

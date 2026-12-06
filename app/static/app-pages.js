@@ -32,7 +32,7 @@
     if(controls&&!$('#app-home-plan')){
       const panel=document.createElement('section');
       panel.id='app-home-plan';panel.className='panel app-home-plan';panel.setAttribute('aria-labelledby','app-home-plan-title');
-      panel.innerHTML='<div class="app-home-plan-head"><h2 id="app-home-plan-title">每日任务</h2><span data-daily-plan-count></span><button type="button" class="ui-button ui-button--quiet" data-home-add-toggle>＋ 添加</button><button type="button" class="ui-button ui-button--quiet" data-open-daily-tasks>全部计划 ↗</button></div><div class="app-home-plan-track" role="progressbar" aria-label="每日任务完成度" aria-valuemin="0" aria-valuemax="100"><i></i></div><div data-home-add-host></div><div class="app-home-plan-list" data-plan-overview><p>正在读取每日计划…</p></div><p class="app-plan-message" data-plan-message role="status"></p>';
+      panel.innerHTML='<div class="app-home-plan-head"><h2 id="app-home-plan-title">每日任务</h2><span data-daily-plan-count></span><button type="button" class="ui-button ui-button--quiet" data-home-add-toggle>＋ 添加</button><button type="button" class="ui-button ui-button--quiet" data-open-tomorrow-tasks hidden>明日 ↗</button><button type="button" class="ui-button ui-button--quiet" data-open-daily-tasks>全部计划 ↗</button></div><div class="app-home-plan-track" role="progressbar" aria-label="每日任务完成度" aria-valuemin="0" aria-valuemax="100"><i></i></div><div data-home-add-host></div><div class="app-home-plan-list" data-plan-overview><p>正在读取每日计划…</p></div><p class="app-plan-message" data-plan-message role="status"></p>';
       controls.closest('.dashboard-grid').after(panel);
       const tabs=$('#dashboard-insights .insight-switch');
       if(tabs){
@@ -80,10 +80,13 @@
     const items=data().focus_items||[];
     return '<option value="">不限专注事项</option>'+items.map(item=>`<option value="${item.id}" ${Number(selectedId)===Number(item.id)?'selected':''}>${esc(item.label)}</option>`).join('');
   }
-  function taskEditorForm(mode, task=null){
+  function taskEditorForm(mode, task=null, targetCatalog=null){
     const isEdit=mode==='edit'&&task;
     const formAttr=mode==='home'?'data-home-create-form':isEdit?`data-task-edit-form="${task.id}"`:'data-page-create-form';
+    const cat=targetCatalog||(mode==='home'?overview:model?.catalog);
+    const rollover=!isEdit&&cat?.after_close?`<p class="app-task-rollover-note">已收盘（${esc(cat.market_close_time||'22:00')}），新建任务将归入明日（${esc(cat.default_create_date||cat.tomorrow_date||'')}）</p>`:'';
     return `<form ${formAttr} class="app-task-editor${mode==='home'?' is-compact':''}">
+      ${rollover}
       <div class="app-task-editor-row">
         <input type="text" name="title" maxlength="120" required placeholder="输入任务名称，如：完成 408 真题一套" value="${esc(isEdit?task.title:'')}">
         <input type="number" name="target_minutes" min="0" max="1440" step="1" placeholder="预期(分)" value="${isEdit&&task.target_minutes!=null?task.target_minutes:''}">
@@ -132,10 +135,12 @@
   function paintOverview(){
     const addHost=$('[data-home-add-host]');
     if(addHost){
-      addHost.innerHTML=homeAdding?taskEditorForm('home'):'';
+      addHost.innerHTML=homeAdding?taskEditorForm('home',null,overview):'';
       const toggle=$('[data-home-add-toggle]');
       if(toggle)toggle.textContent=homeAdding?'收起':'＋ 添加';
     }
+    const tomorrowBtn=$('[data-open-tomorrow-tasks]');
+    if(tomorrowBtn)tomorrowBtn.hidden=!overview?.after_close;
     const host=$('[data-plan-overview]');if(!host||!overview)return;
     const scroll=host.scrollTop;
     host.innerHTML=overview.tasks.map(task=>{
@@ -234,16 +239,40 @@
     }catch(error){if(serial===generation)paint(header('本段结算')+`<main class="app-page-main"><p class="app-empty">${esc(error.message)}</p><button type="button" class="ui-button ui-button--secondary" data-retry-session>重新读取</button></main>`+foot(''));}
     return true;
   }
-  async function openTasks(trigger){
+  async function openTasks(trigger, targetDate=null){
     if(!owner())return;
     pageAdding=false;editingTaskId=null;
     const serial=show('tasks',trigger);
-    try{const catalog=await api('/api/daily-tasks');if(serial!==generation)return;model={catalog};overview=catalog;paintOverview();renderTasks();}
+    try{
+      const url=targetDate?`/api/daily-tasks?date=${encodeURIComponent(targetDate)}`:'/api/daily-tasks';
+      const catalog=await api(url);
+      if(serial!==generation)return;
+      model={catalog};
+      if(!catalog.today_date||catalog.date===catalog.today_date){overview=catalog;paintOverview();}
+      renderTasks();
+    }
     catch(error){if(serial===generation)paint(header('每日计划')+`<main class="app-page-main"><p class="app-empty">${esc(error.message)}</p></main>`+foot('<button type="button" class="ui-button ui-button--secondary" data-retry-tasks>重新读取</button>'));}
+  }
+  async function switchTaskDay(targetDate){
+    if(busy||!targetDate||model?.catalog?.date===targetDate)return;
+    busy=true;const serial=generation;pageAdding=false;editingTaskId=null;
+    try{
+      const catalog=await api(`/api/daily-tasks?date=${encodeURIComponent(targetDate)}`);
+      if(serial!==generation)return;
+      model.catalog=catalog;
+      if(!catalog.today_date||catalog.date===catalog.today_date){overview=catalog;paintOverview();}
+      renderTasks();
+    }catch(error){if(serial===generation)message(error.message);}
+    finally{if(serial===generation)busy=false;}
   }
   function renderTasks(){
     const c=model.catalog;
-    paint(header('每日计划',c.date)+`<main class="app-page-main app-plan-main"><section class="app-card app-plan-hero"><div><span class="app-eyebrow">今日完成</span><strong>${c.completed}<small> / ${c.total}</small></strong></div><div><span>累计投入</span><b>${duration(c.focus_seconds)}</b>${syncBadge()}</div><div class="app-plan-track"><i style="width:${c.total?c.completed/c.total*100:0}%"></i></div></section><div class="app-section-head"><h2>今日待办</h2><button type="button" class="ui-button ui-button--secondary ui-button--sm" data-plan-add-toggle>${pageAdding?'收起表单':'＋ 新建任务'}</button></div>${pageAdding?'<section class="app-card app-task-create-card">'+taskEditorForm('page')+'</section>':''}<div class="app-task-list app-card">${c.tasks.map(task=>taskRow(task)).join('')||'<p class="app-empty">今天还没有计划。可点击上方“＋ 新建任务”手动维护，或由已接入 Agent 自动同步。</p>'}</div></main>`+foot('<button type="button" class="ui-button ui-button--secondary" data-open-plan-integration>接入与推送设置</button>'));
+    const todayDate=c.today_date||c.date;
+    const tomorrowDate=c.tomorrow_date||'';
+    const isTomorrow=Boolean(tomorrowDate&&c.date===tomorrowDate);
+    const dayLabel=isTomorrow?'明日':'今日';
+    const daySwitch=tomorrowDate?`<div class="app-plan-day-switch" role="tablist" aria-label="切换计划日期"><button type="button" role="tab" aria-selected="${!isTomorrow}" class="${!isTomorrow?'is-active':''}" data-plan-day="${esc(todayDate)}">今日 ${esc(todayDate.slice(5))}</button><button type="button" role="tab" aria-selected="${isTomorrow}" class="${isTomorrow?'is-active':''}" data-plan-day="${esc(tomorrowDate)}">明日 ${esc(tomorrowDate.slice(5))}${c.after_close?' · 收盘后新建':''}</button></div>`:'';
+    paint(header('每日计划',`${c.date}${isTomorrow?' · 明日计划':''}`)+`<main class="app-page-main app-plan-main">${daySwitch}<section class="app-card app-plan-hero"><div><span class="app-eyebrow">${dayLabel}完成</span><strong>${c.completed}<small> / ${c.total}</small></strong></div><div><span>累计投入</span><b>${duration(c.focus_seconds)}</b>${syncBadge()}</div><div class="app-plan-track"><i style="width:${c.total?c.completed/c.total*100:0}%"></i></div></section><div class="app-section-head"><h2>${dayLabel}待办</h2><button type="button" class="ui-button ui-button--secondary ui-button--sm" data-plan-add-toggle>${pageAdding?'收起表单':'＋ 新建任务'}</button></div>${pageAdding?'<section class="app-card app-task-create-card">'+taskEditorForm('page',null,c)+'</section>':''}<div class="app-task-list app-card">${c.tasks.map(task=>taskRow(task)).join('')||`<p class="app-empty">${dayLabel}还没有计划。可点击上方“＋ 新建任务”手动维护，或由已接入 Agent 自动同步。</p>`}</div></main>`+foot('<button type="button" class="ui-button ui-button--secondary" data-open-plan-integration>接入与推送设置</button>'));
   }
   async function openIntegration(trigger){
     if(!owner())return;
@@ -282,7 +311,7 @@
       }
     }
   }
-  async function completeTask(id){if(busy)return;const task=model.catalog.tasks.find(t=>t.id===id);if(!task)return;busy=true;const serial=generation;try{const catalog=await api('/api/daily-tasks/complete',{method:'POST',body:JSON.stringify({task_id:id,completed:!task.completed,expected_revision:task.revision})});if(serial!==generation)return;model.catalog=catalog;overview=catalog;paintOverview();renderTasks();message(task.completed?'已恢复为未完成':'已标记完成');window.MutsumiWeb?.refresh?.();}catch(error){if(serial!==generation)return;const updated=await api('/api/daily-tasks').catch(()=>null);if(updated&&serial===generation){model.catalog=updated;overview=updated;paintOverview();renderTasks();}if(serial===generation)message(error.message);}finally{if(serial===generation)busy=false;}}
+  async function completeTask(id){if(busy)return;const task=model.catalog.tasks.find(t=>t.id===id);if(!task)return;busy=true;const serial=generation;try{const catalog=await api('/api/daily-tasks/complete',{method:'POST',body:JSON.stringify({task_id:id,completed:!task.completed,expected_revision:task.revision})});if(serial!==generation)return;model.catalog=catalog;if(!catalog.today_date||catalog.date===catalog.today_date){overview=catalog;paintOverview();}renderTasks();message(task.completed?'已恢复为未完成':'已标记完成');window.MutsumiWeb?.refresh?.();}catch(error){if(serial!==generation)return;const dateParam=model?.catalog?.date?`?date=${encodeURIComponent(model.catalog.date)}`:'';const updated=await api('/api/daily-tasks'+dateParam).catch(()=>null);if(updated&&serial===generation){model.catalog=updated;if(!updated.today_date||updated.date===updated.today_date){overview=updated;paintOverview();}renderTasks();}if(serial===generation)message(error.message);}finally{if(serial===generation)busy=false;}}
   async function createTaskFromHome(form){
     if(overviewSaving)return;
     let body;try{body=parseTaskForm(form);}catch(error){$('[data-plan-message]').textContent=error.message;return;}
@@ -290,9 +319,11 @@
     const submit=form.querySelector('[type=submit]');if(submit)submit.disabled=true;
     try{
       const catalog=await api('/api/daily-tasks',{method:'POST',body:JSON.stringify(body)});
-      overview=catalog;homeAdding=false;
-      if(model?.catalog&&dialog?.open&&kind==='tasks'){model.catalog=catalog;renderTasks();}
-      $('[data-plan-message]').textContent='已添加今日任务';
+      const rolledToTomorrow=Boolean(catalog.today_date&&catalog.date!==catalog.today_date);
+      if(!rolledToTomorrow)overview=catalog;
+      homeAdding=false;
+      if(model?.catalog&&dialog?.open&&kind==='tasks'&&model.catalog.date===catalog.date){model.catalog=catalog;renderTasks();}
+      $('[data-plan-message]').textContent=rolledToTomorrow?`已收盘，任务已归入明日计划（${catalog.date}）`:'已添加今日任务';
       window.MutsumiWeb?.refresh?.();
     }catch(error){$('[data-plan-message]').textContent=error.message;}
     finally{overviewSaving=false;paintOverview();}
@@ -303,10 +334,16 @@
     busy=true;const serial=generation;
     const submit=form.querySelector('[type=submit]');if(submit)submit.disabled=true;
     try{
-      const catalog=await api('/api/daily-tasks',{method:'POST',body:JSON.stringify({...body,date:model?.catalog?.date})});
+      const current=model?.catalog;
+      const shouldRollover=Boolean(current?.after_close&&(!current.today_date||current.date===current.today_date));
+      const payload=shouldRollover?body:{...body,date:current?.date};
+      const catalog=await api('/api/daily-tasks',{method:'POST',body:JSON.stringify(payload)});
       if(serial!==generation)return;
-      model.catalog=catalog;overview=catalog;pageAdding=false;paintOverview();renderTasks();
-      message('已添加任务');window.MutsumiWeb?.refresh?.();
+      const rolledToTomorrow=Boolean(catalog.today_date&&catalog.date!==catalog.today_date);
+      model.catalog=catalog;
+      if(!rolledToTomorrow){overview=catalog;paintOverview();}
+      pageAdding=false;renderTasks();
+      message(rolledToTomorrow?`已收盘，新任务已归入明日计划（${catalog.date}）`:'已添加任务');window.MutsumiWeb?.refresh?.();
     }catch(error){if(serial===generation)message(error.message);}
     finally{if(serial===generation){busy=false;if(submit&&submit.isConnected)submit.disabled=false;}}
   }
@@ -320,27 +357,33 @@
     try{
       const catalog=await api(`/api/daily-tasks/${id}`,{method:'PUT',body:JSON.stringify({...body,expected_revision:task.revision})});
       if(serial!==generation)return;
-      model.catalog=catalog;overview=catalog;editingTaskId=null;paintOverview();renderTasks();
+      model.catalog=catalog;
+      if(!catalog.today_date||catalog.date===catalog.today_date){overview=catalog;paintOverview();}
+      editingTaskId=null;renderTasks();
       message('任务已更新');window.MutsumiWeb?.refresh?.();
     }catch(error){
       if(serial!==generation)return;
-      const updated=await api('/api/daily-tasks').catch(()=>null);
-      if(updated&&serial===generation){model.catalog=updated;overview=updated;editingTaskId=null;paintOverview();renderTasks();}
+      const dateParam=model?.catalog?.date?`?date=${encodeURIComponent(model.catalog.date)}`:'';
+      const updated=await api('/api/daily-tasks'+dateParam).catch(()=>null);
+      if(updated&&serial===generation){model.catalog=updated;if(!updated.today_date||updated.date===updated.today_date){overview=updated;paintOverview();}editingTaskId=null;renderTasks();}
       if(serial===generation)message(error.message);
     }finally{if(serial===generation)busy=false;}
   }
   async function deleteTask(id){
     if(busy)return;
     const task=model?.catalog?.tasks?.find(t=>t.id===id);if(!task)return;
+    const dayText=model?.catalog?.tomorrow_date&&model.catalog.date===model.catalog.tomorrow_date?'明日':'今日';
     const confirmed=window.DashboardController?.confirm
-      ? await window.DashboardController.confirm({title:'移除任务',message:`将“${task.title}”移出今日计划？已关联的专注记录会保留。`,label:'移除任务',tone:'danger'})
-      : window.confirm(`将“${task.title}”移出今日计划？`);
+      ? await window.DashboardController.confirm({title:'移除任务',message:`将“${task.title}”移出${dayText}计划？已关联的专注记录会保留。`,label:'移除任务',tone:'danger'})
+      : window.confirm(`将“${task.title}”移出${dayText}计划？`);
     if(!confirmed)return;
     busy=true;const serial=generation;
     try{
       const catalog=await api(`/api/daily-tasks/${id}`,{method:'DELETE',body:JSON.stringify({expected_revision:task.revision})});
       if(serial!==generation)return;
-      model.catalog=catalog;overview=catalog;if(editingTaskId===id)editingTaskId=null;paintOverview();renderTasks();
+      model.catalog=catalog;
+      if(!catalog.today_date||catalog.date===catalog.today_date){overview=catalog;paintOverview();}
+      if(editingTaskId===id)editingTaskId=null;renderTasks();
       message('任务已移出');window.MutsumiWeb?.refresh?.();
     }catch(error){if(serial===generation)message(error.message);}
     finally{if(serial===generation)busy=false;}
@@ -355,6 +398,7 @@
     else if(target.matches('[data-retry-integration]'))openIntegration(target);
     else if(target.matches('[data-retry-session]'))openSession(initialSession);
     else if(target.matches('[data-complete-task]'))completeTask(Number(target.dataset.completeTask));
+    else if(target.matches('[data-plan-day]'))switchTaskDay(target.dataset.planDay);
     else if(target.matches('[data-plan-add-toggle]')){pageAdding=!pageAdding;editingTaskId=null;renderTasks();if(pageAdding)content.querySelector('[data-page-create-form] input[name=title]')?.focus();}
     else if(target.matches('[data-edit-task]')){editingTaskId=Number(target.dataset.editTask);pageAdding=false;renderTasks();content.querySelector('[data-task-edit-form] input[name=title]')?.focus();}
     else if(target.matches('[data-delete-task]'))deleteTask(Number(target.dataset.deleteTask));
@@ -390,7 +434,7 @@
     <section class="app-card app-daily-tasks"><div class="app-section-head"><h2>计划完成</h2><b>${tasks?tasks.completed+' / '+tasks.total:'未记录'}</b></div><ul>${taskRows||'<li class="app-empty">'+(tasks?'今日没有每日任务':'这份历史结算未保存计划明细')+'</li>'}</ul><div class="app-daily-sync"><span ${matching?'data-task-sync':''}>${matching?esc(syncText(sync)):'结算快照'}</span><button type="button" class="ui-button ui-button--quiet" data-native-report-tasks>查看今日待办</button></div></section>
     <section class="app-card app-daily-checkins"><div class="app-section-head"><h2>打卡</h2><b>${checkins?checkins.completed+' / '+checkins.total:'未记录'}</b></div><div>${checkinRows||'<p class="app-empty">没有打卡明细</p>'}</div><small>结算前 24 小时</small></section></main><footer class="app-page-foot app-daily-foot"><span>${esc(report.closing_note||'今天的投入已经收好。')}</span>${window.DashboardController?.canCancelSettlement?.(report.date)?`<button type="button" class="ui-button ui-button--quiet" data-cancel-daily-settlement data-settlement-date="${esc(report.date)}" data-settlement-id="${Number(data().daily_settlement?.id)}" ${window.DashboardController?.isSettlementBusy?.()?'disabled':''}>取消结算</button>`:''}</footer></div>`;
   }
-  document.addEventListener('click',event=>{const trigger=event.target.closest?.('[data-open-daily-tasks],[data-open-plan-integration],[data-native-report-back],[data-native-report-tasks]');if(!trigger||!owner())return;if(trigger.matches('[data-native-report-back]'))window.DailyReport?.close();else if(trigger.matches('[data-native-report-tasks],[data-open-daily-tasks]'))openTasks(trigger);else if(!dialog?.contains(trigger))openIntegration(trigger);});
+  document.addEventListener('click',event=>{const trigger=event.target.closest?.('[data-open-daily-tasks],[data-open-tomorrow-tasks],[data-open-plan-integration],[data-native-report-back],[data-native-report-tasks]');if(!trigger||!owner())return;if(trigger.matches('[data-native-report-back]'))window.DailyReport?.close();else if(trigger.matches('[data-open-tomorrow-tasks]'))openTasks(trigger,overview?.tomorrow_date||null);else if(trigger.matches('[data-native-report-tasks],[data-open-daily-tasks]'))openTasks(trigger);else if(!dialog?.contains(trigger))openIntegration(trigger);});
   document.addEventListener('click',event=>{
     const button=event.target.closest?.('[data-home-task],[data-plan-refresh],[data-start-home-task],[data-home-add-toggle],[data-cancel-task-editor="home"]');
     if(!button||!owner())return;

@@ -67,10 +67,32 @@ def test_locked_background_focus_and_long_lunch_pause_remain_active(owner):
     assert expire_unattended_focus(db, datetime.now(timezone.utc)) is None
     client.post('/api/focus/pause', json={'session_id': session['id'], 'paused': False})
     old_heartbeat(db, session, 5*3600)
-    client.post('/api/focus/lock', json={'session_id': session['id']})
+    locked = client.post('/api/focus/lock', json={'session_id': session['id'], 'duration_minutes': 30})
+    assert locked.status_code == 200
     assert expire_unattended_focus(db, datetime.now(timezone.utc)) is None
-    row = db.execute('SELECT focus_locked,trusted FROM focus_sessions WHERE id=?', (session['id'],)).fetchone()
-    assert tuple(row) == (1, 0)
+    row = db.execute('SELECT focus_locked, focus_locked_until, trusted FROM focus_sessions WHERE id=?', (session['id'],)).fetchone()
+    assert row['focus_locked'] == 1 and row['focus_locked_until'] is not None and row['trusted'] == 1
+
+
+def test_timed_focus_lock_auto_reverts_to_unlocked_after_expiry_without_immediate_kill(owner):
+    client, db, session = owner
+    locked = client.post('/api/focus/lock', json={'session_id': session['id'], 'duration_minutes': 30})
+    assert locked.status_code == 200
+    lock_until = datetime.fromisoformat(locked.get_json()['session']['focus_locked_until'])
+    # Simulate background absence during the contracted lock window.
+    old_heartbeat(db, session, 2 * 3600)
+    # Before deadline: stays locked and active.
+    assert expire_unattended_focus(db, lock_until - timedelta(seconds=5)) is None
+    assert db.execute('SELECT focus_locked, status FROM focus_sessions WHERE id=?', (session['id'],)).fetchone()[:] == (1, 'active')
+    # Right after deadline (within 30s foreground grace): auto-reverts to unlocked, session stays active!
+    assert expire_unattended_focus(db, lock_until + timedelta(seconds=5)) is None
+    row = db.execute('SELECT focus_locked, focus_locked_until, status, trusted FROM focus_sessions WHERE id=?', (session['id'],)).fetchone()
+    assert (row['focus_locked'], row['focus_locked_until'], row['status'], row['trusted']) == (0, None, 'active', 1)
+    # After grace window passes with no foreground heartbeat: session expires cleanly at lock_until + 30s.
+    assert expire_unattended_focus(db, lock_until + timedelta(seconds=31)) == session['id']
+    ended = db.execute('SELECT status, ended_at FROM focus_sessions WHERE id=?', (session['id'],)).fetchone()
+    assert ended['status'] == 'completed'
+    assert datetime.fromisoformat(ended['ended_at']) == lock_until + timedelta(seconds=30)
 
 
 def test_stale_session_heartbeat_cannot_keep_new_session_alive(owner):

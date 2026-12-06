@@ -61,6 +61,22 @@
     </form>
   </dialog>{% endif %}
   {% if not is_guest %}<dialog id="confirm-action-modal" class="confirm-dialog" aria-labelledby="confirm-action-title"><div class="confirm-dialog-head"><span class="confirm-dialog-mark">!</span><div><h2 id="confirm-action-title">请确认操作</h2><p id="confirm-action-message">此操作无法撤销。</p></div></div><div class="confirm-dialog-actions"><button id="confirm-action-cancel" class="ui-button ui-button--quiet" type="button">取消</button><button id="confirm-action-submit" class="ui-button ui-button--primary" type="button">确认</button></div></dialog>{% endif %}
+  {% if not is_guest %}<dialog id="focus-lock-modal" class="confirm-dialog focus-lock-dialog" aria-labelledby="focus-lock-title">
+    <div class="confirm-dialog-head"><span class="confirm-dialog-mark" aria-hidden="true">锁</span><div><h2 id="focus-lock-title">锁定专注签约</h2><p id="focus-lock-message">签约期间切出前台仍持续计时，超时自动回到非锁定状态。</p></div></div>
+    <form id="focus-lock-form" class="focus-lock-form">
+      <div class="focus-lock-presets" role="group" aria-label="快捷锁定时长">
+        <button type="button" class="ui-button ui-button--secondary ui-button--sm" data-lock-preset="15">15 分钟</button>
+        <button type="button" class="ui-button ui-button--secondary ui-button--sm is-selected" data-lock-preset="30">30 分钟</button>
+        <button type="button" class="ui-button ui-button--secondary ui-button--sm" data-lock-preset="45">45 分钟</button>
+        <button type="button" class="ui-button ui-button--secondary ui-button--sm" data-lock-preset="60">60 分钟</button>
+        <button type="button" class="ui-button ui-button--secondary ui-button--sm" data-lock-preset="90">90 分钟</button>
+        <button type="button" class="ui-button ui-button--secondary ui-button--sm" data-lock-preset="120">120 分钟</button>
+      </div>
+      <label class="focus-lock-custom"><span>自定义时长（1–480 分钟）</span><div class="focus-lock-input-wrap"><input id="focus-lock-minutes" name="duration_minutes" type="number" inputmode="numeric" min="1" max="480" step="1" value="30" required><span>分钟</span></div></label>
+      <div class="focus-lock-summary"><span>预计自动解约</span><strong id="focus-lock-until">--:--</strong></div>
+      <div class="confirm-dialog-actions"><button id="focus-lock-cancel" class="ui-button ui-button--quiet" type="button">取消</button><button id="focus-lock-submit" class="ui-button ui-button--primary" type="submit">签约并锁定</button></div>
+    </form>
+  </dialog>{% endif %}
   <div id="sync-warning" class="sync-warning" role="alert" hidden><strong>失去同步</strong><span>前台状态上报失败，正在持续重连。</span></div>
   {% if not is_guest %}<div id="focus-state-overlay" class="focus-state-overlay" role="button" tabindex="0" aria-labelledby="focus-state-overlay-title" aria-describedby="focus-state-overlay-note" aria-live="polite" hidden>
     <div class="focus-state-overlay-card">

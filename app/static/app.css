@@ -223,8 +223,9 @@ button { cursor:pointer; }
 .active-mode-view > strong { display:block; margin-top:18px; color:var(--accent-deep); font-size:44px; line-height:1; }
 .focus-window { min-height:15px; margin-top:10px; color:var(--accent-deep); font-size:11px; }
 .focus-lock-row { display:grid; grid-template-columns:1fr 1fr; align-items:center; gap:8px; margin-top:8px; }
-.focus-trust-state { display:flex; align-items:center; justify-content:center; gap:7px; min-width:0; height:32px; padding:0 8px; border-radius:5px; background:#e7f3ef; color:var(--score-positive); font-size:10px; white-space:nowrap; }
+.focus-trust-state { display:flex; align-items:center; justify-content:center; gap:7px; min-width:0; height:32px; padding:0 8px; border-radius:5px; background:#e7f3ef; color:var(--score-positive); font-size:10px; white-space:nowrap; font-variant-numeric:tabular-nums; }
 .focus-trust-state b { color:inherit; font-size:11px; }
+.focus-trust-state.is-locked { background:var(--accent-soft); color:var(--accent-deep); border:1px solid var(--accent-border); }
 .focus-trust-state.untrusted { background:#faebe8; color:var(--score-negative); }
 .focus-trust-state.sync-lost { background:#faebe8; color:#c13f50; }
 .focus-lock-row .drag-action { margin-top:0; }
@@ -398,6 +399,19 @@ body.is-resting { --accent:#6f8f78; --accent-soft:#eef4ef; --accent-deep:#4f7058
 .confirm-dialog p { margin:6px 0 0; color:var(--muted); font-size:12px; line-height:1.55; }
 .confirm-dialog-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:20px; padding-top:14px; border-top:1px solid var(--line); }
 .confirm-dialog-actions .ui-button--danger { order:2; }
+.focus-lock-dialog { width:min(440px,calc(100vw - 32px)); }
+.focus-lock-form { display:grid; gap:14px; margin-top:16px; }
+.focus-lock-presets { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+.focus-lock-presets .ui-button { min-height:34px; padding:0 8px; font-size:12px; }
+.focus-lock-presets .ui-button.is-selected { --button-bg:var(--accent); --button-border:var(--accent); --button-color:#fff; box-shadow:0 4px 10px var(--accent-shadow); }
+.focus-lock-custom { display:grid; gap:6px; color:var(--muted); font-size:11px; }
+.focus-lock-input-wrap { display:flex; align-items:center; gap:8px; }
+.focus-lock-input-wrap input { flex:1; min-width:0; height:36px; padding:0 10px; border:1px solid var(--line); border-radius:6px; background:var(--paper); color:var(--ink); font:600 14px/1 var(--font-ui,inherit); font-variant-numeric:tabular-nums; }
+.focus-lock-input-wrap input:focus { border-color:var(--accent); outline:2px solid var(--accent-soft); outline-offset:1px; }
+.focus-lock-input-wrap span { color:var(--muted); font-size:12px; }
+.focus-lock-summary { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 12px; border:1px solid var(--accent-border); border-radius:7px; background:var(--accent-soft); color:var(--accent-deep); font-size:12px; }
+.focus-lock-summary strong { font-size:15px; font-variant-numeric:tabular-nums; }
+.focus-lock-form .confirm-dialog-actions { margin-top:2px; }
 .friend-row .ui-button,.friend-result .ui-button,.invitation-row .ui-button { min-height:28px; margin:0; padding:0 9px; }
 .friend-row .ui-button--danger { --button-bg:#fff7f5; --button-border:#e6b4ab; --button-color:#ac4b42; }
 .friend-result .ui-button--secondary { --button-bg:var(--surface); --button-border:var(--accent-border); --button-color:var(--accent-deep); }

@@ -142,6 +142,7 @@ CREATE TABLE IF NOT EXISTS focus_sessions (
     interruption_count INTEGER NOT NULL DEFAULT 0,
     last_foreground_at TEXT,
     focus_locked INTEGER NOT NULL DEFAULT 0,
+    focus_locked_until TEXT,
     trusted INTEGER NOT NULL DEFAULT 1,
     reporter_source TEXT
 );
@@ -892,6 +893,7 @@ def _hierarchy_ensure_history_columns(connection: sqlite3.Connection) -> None:
         "client_token": "TEXT",
         "last_foreground_at": "TEXT",
         "focus_locked": "INTEGER NOT NULL DEFAULT 0",
+        "focus_locked_until": "TEXT",
         "trusted": "INTEGER NOT NULL DEFAULT 1",
         "ended_reason": "TEXT",
         "reporter_source": "TEXT",
@@ -1491,7 +1493,67 @@ def finish_focus_session(connection: sqlite3.Connection, session_id: int, ended_
     )
 
 
+def release_expired_focus_locks(
+    connection: sqlite3.Connection,
+    now: datetime,
+    *,
+    commit: bool = True,
+) -> list[int]:
+    now_utc = now.astimezone(timezone.utc)
+    rows = connection.execute(
+        """
+        SELECT id, focus_locked_until, last_foreground_at
+        FROM focus_sessions
+        WHERE status = 'active'
+          AND focus_locked = 1
+          AND focus_locked_until IS NOT NULL
+        """
+    ).fetchall()
+    due: list[tuple[int, str]] = []
+    for row in rows:
+        try:
+            lock_until = datetime.fromisoformat(row["focus_locked_until"]).astimezone(timezone.utc)
+        except ValueError:
+            continue
+        if lock_until > now_utc:
+            continue
+        next_fg = lock_until
+        if row["last_foreground_at"]:
+            try:
+                existing_fg = datetime.fromisoformat(row["last_foreground_at"]).astimezone(timezone.utc)
+                if existing_fg > next_fg:
+                    next_fg = existing_fg
+            except ValueError:
+                pass
+        due.append((int(row["id"]), next_fg.isoformat()))
+    if not due:
+        return []
+    if commit:
+        connection.execute("BEGIN IMMEDIATE")
+    released: list[int] = []
+    for session_id, next_fg_iso in due:
+        cursor = connection.execute(
+            """
+            UPDATE focus_sessions
+            SET focus_locked = 0,
+                focus_locked_until = NULL,
+                last_foreground_at = ?
+            WHERE id = ?
+              AND status = 'active'
+              AND focus_locked = 1
+              AND focus_locked_until IS NOT NULL
+            """,
+            (next_fg_iso, session_id),
+        )
+        if cursor.rowcount:
+            released.append(session_id)
+    if commit:
+        connection.commit()
+    return released
+
+
 def expire_unattended_focus(connection: sqlite3.Connection, now: datetime, timeout_seconds: int = 30) -> int | None:
+    release_expired_focus_locks(connection, now, commit=True)
     cutoff = now - timedelta(seconds=timeout_seconds)
     reporter_cutoff = now - timedelta(seconds=REPORTER_HEARTBEAT_TIMEOUT_SECONDS)
     query = """
@@ -1544,6 +1606,7 @@ def record_foreground_heartbeat(
             "recovered": False,
         }
     connection.execute("BEGIN IMMEDIATE")
+    release_expired_focus_locks(connection, now, commit=False)
     active = connection.execute(
         "SELECT id FROM focus_sessions WHERE status = 'active' AND reporter_source IS NULL AND user_id = ? ORDER BY id DESC LIMIT 1",
         (user_id,),

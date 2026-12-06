@@ -142,6 +142,7 @@ button, input, select, textarea { font-family: var(--font-ui); }
 .ui-button, .primary, .outline-button { border-color: var(--line); background: var(--surface); color: var(--ink); }
 .ui-button--primary, .primary { background: var(--accent); color: #fff; border-color: var(--accent); }
 .ui-button--secondary { color: var(--accent-deep); border-color: var(--accent-border); background: var(--accent-soft); }
+.focus-lock-presets .ui-button.is-selected { background: var(--accent); border-color: var(--accent); color: #fff; box-shadow: 0 4px 10px var(--accent-shadow); }
 .ui-button--quiet { color: var(--muted); background: transparent; }
 .ui-button:focus-visible, button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .settings-tab, .settings-panel, .account-panel { background: var(--surface); border-color: var(--line); }
@@ -177,6 +178,7 @@ body.page-focus-kline { background: var(--canvas); }
 :root[data-theme="dark"] .focus-leaderboard-row.is-today { background: var(--accent-soft); }
 :root[data-theme="dark"] .investment-trend.up, :root[data-theme="dark"] .focus-compare-trend.is-ahead,
 :root[data-theme="dark"] .focus-trust-state { background: #203e35; color: var(--score-positive); }
+:root[data-theme="dark"] .focus-trust-state.is-locked { background: var(--accent-soft); color: var(--accent-deep); border-color: var(--accent-border); }
 :root[data-theme="dark"] .investment-trend.down, :root[data-theme="dark"] .focus-compare-trend.is-behind,
 :root[data-theme="dark"] .focus-trust-state.untrusted { background: #472e31; color: var(--score-negative); }
 @media (prefers-color-scheme: dark) {

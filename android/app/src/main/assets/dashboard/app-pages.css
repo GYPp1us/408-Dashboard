@@ -266,3 +266,7 @@ html.native-app[data-viewport-mode="wide"] #app-task-page[data-page-kind="sessio
 .app-task-delete { color:var(--muted); }
 .app-task-delete:hover { color:#b84237; }
 .app-task-row.is-editing { display:block; padding:10px; }
+.app-task-rollover-note { margin:0; padding:6px 9px; border:1px solid var(--accent-border); border-radius:5px; background:var(--accent-soft); color:var(--accent-deep); font-size:11px; line-height:1.4; }
+.app-plan-day-switch { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
+.app-plan-day-switch button { min-height:32px; padding:4px 10px; border:1px solid var(--line); border-radius:6px; background:var(--surface); color:var(--muted); font:inherit; font-size:12px; font-weight:600; cursor:pointer; }
+.app-plan-day-switch button.is-active { border-color:var(--accent-border); background:var(--accent-soft); color:var(--accent-deep); }

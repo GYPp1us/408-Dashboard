@@ -8,7 +8,7 @@ import sqlite3
 from flask import abort, jsonify, redirect, render_template, request, session, url_for
 
 from .auth import admin_required, current_user_id, is_guest, login_required, user_required
-from .db import REPORTER_HEARTBEAT_TIMEOUT_SECONDS, add_friend, connect, consume_migration_code, create_focus_item, create_migration_code, create_subject, delete_focus_item, delete_subject, export_migration_data, finish_focus_session, get_daily_settlement, get_focus_item, get_focus_item_by_name, get_focus_messages, get_settings, get_subject, get_subject_by_name, get_user, get_user_by_username, issue_invitation, list_focus_items, list_focus_modes, list_friends, list_invitations, list_latest_scores, list_plans, list_public_users, list_scores, list_subjects, record_foreground_heartbeat, remove_friend, reorder_focus_items, save_focus_messages, update_focus_item, update_subject
+from .db import REPORTER_HEARTBEAT_TIMEOUT_SECONDS, add_friend, connect, consume_migration_code, create_focus_item, create_migration_code, create_subject, delete_focus_item, delete_subject, export_migration_data, finish_focus_session, get_daily_settlement, get_focus_item, get_focus_item_by_name, get_focus_messages, get_settings, get_subject, get_subject_by_name, get_user, get_user_by_username, issue_invitation, list_focus_items, list_focus_modes, list_friends, list_invitations, list_latest_scores, list_plans, list_public_users, list_scores, list_subjects, record_foreground_heartbeat, release_expired_focus_locks, remove_friend, reorder_focus_items, save_focus_messages, update_focus_item, update_subject
 from .focus_kline import (
     DEFAULT_BAR_MINUTES,
     INITIAL_INDEX,
@@ -111,7 +111,30 @@ def _session_payload(row: dict | None, pauses: list[dict], now: datetime) -> dic
     payload["paused_at"] = paused_at
     payload["paused_seconds"] = closed_paused_seconds
     payload["effective_seconds"] = sum(int((end - start).total_seconds()) for start, end in _session_segments(payload, pauses, now))
-    payload["focus_locked"] = bool(payload.get("focus_locked"))
+    locked = bool(payload.get("focus_locked"))
+    lock_until_raw = payload.get("focus_locked_until")
+    remaining_seconds = 0
+    if locked and lock_until_raw:
+        try:
+            lock_until = datetime.fromisoformat(lock_until_raw).astimezone(timezone.utc)
+            if payload.get("status") == "active":
+                delta = int((lock_until - now.astimezone(timezone.utc)).total_seconds())
+                if delta <= 0:
+                    locked = False
+                    lock_until_raw = None
+                    remaining_seconds = 0
+                else:
+                    lock_until_raw = lock_until.isoformat()
+                    remaining_seconds = delta
+            else:
+                lock_until_raw = lock_until.isoformat()
+        except ValueError:
+            lock_until_raw = None
+    elif not locked:
+        lock_until_raw = None
+    payload["focus_locked"] = locked
+    payload["focus_locked_until"] = lock_until_raw
+    payload["focus_lock_remaining_seconds"] = remaining_seconds
     payload["trusted"] = bool(payload.get("trusted", 1))
     return payload
 
@@ -639,6 +662,7 @@ def register_routes(app):
         settings = get_settings(connection, viewer_id)
         now = _now(settings.get("timezone", "Asia/Shanghai"))
         try:
+            release_expired_focus_locks(connection, now, commit=True)
             windows = {
                 "morning": calculate_window(now, settings["morning_start"], settings["lunch_start"]),
                 "library": calculate_window(now, settings["library_open"], settings["library_close"]),
@@ -1140,16 +1164,37 @@ def register_routes(app):
     def lock_focus():
         payload = request.get_json(silent=True) or {}
         session_id = payload.get("session_id")
+        duration_minutes = payload.get("duration_minutes")
+        if type(duration_minutes) is not int or not 1 <= duration_minutes <= 480:
+            return jsonify(error="invalid_lock_duration"), 400
+        now_utc = _now("UTC")
         connection = connect(app.config["DATABASE"])
         try:
             connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute("SELECT id FROM focus_sessions WHERE id = ? AND user_id = ? AND status = 'active'", (session_id, current_user_id())).fetchone()
+            release_expired_focus_locks(connection, now_utc, commit=False)
+            if session_id is None:
+                active = connection.execute(
+                    "SELECT id FROM focus_sessions WHERE status = 'active' AND user_id = ? ORDER BY id DESC LIMIT 1",
+                    (current_user_id(),),
+                ).fetchone()
+                session_id = active["id"] if active else None
+            row = connection.execute(
+                "SELECT id, focus_locked FROM focus_sessions WHERE id = ? AND user_id = ? AND status = 'active'",
+                (session_id, current_user_id()),
+            ).fetchone()
             if not row:
                 connection.rollback()
                 return jsonify(error="active_focus_not_found"), 404
-            connection.execute("UPDATE focus_sessions SET focus_locked = 1, trusted = 0 WHERE id = ?", (session_id,))
+            if row["focus_locked"]:
+                connection.rollback()
+                return jsonify(error="focus_already_locked"), 409
+            locked_until = (now_utc + timedelta(minutes=duration_minutes)).isoformat()
+            connection.execute(
+                "UPDATE focus_sessions SET focus_locked = 1, focus_locked_until = ?, last_foreground_at = ? WHERE id = ?",
+                (locked_until, now_utc.isoformat(), row["id"]),
+            )
             connection.commit()
-            return jsonify(session=_row(connection, int(session_id)))
+            return jsonify(session=_row(connection, int(row["id"]), now_utc))
         finally:
             connection.close()
 

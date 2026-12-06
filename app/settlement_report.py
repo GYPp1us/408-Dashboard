@@ -4,7 +4,7 @@ from typing import Any
 
 
 REPORT_VERSION = 1
-TRUST_NOTE = "按专注记录的可信标记统计，暂停时间不计入；锁定后台的记录标记为非可信。"
+TRUST_NOTE = "有效专注时长已自动扣除暂停时间。"
 
 
 def _base_report(settlement: dict[str, Any]) -> dict[str, Any]:

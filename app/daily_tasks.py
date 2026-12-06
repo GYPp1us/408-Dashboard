@@ -21,6 +21,40 @@ def local_day(conn, user, now):
     return now.astimezone(ZoneInfo(get_settings(conn, user).get('timezone', 'Asia/Shanghai'))).date().isoformat()
 
 
+def _close_time(value):
+    raw = str(value or '22:00').strip()
+    try:
+        hour_str, minute_str = raw.split(':', 1)
+        hour, minute = int(hour_str), int(minute_str)
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            return hour, minute
+    except (TypeError, ValueError):
+        pass
+    return 22, 0
+
+
+def market_close_info(conn, user, now):
+    settings = get_settings(conn, user)
+    tz_name = settings.get('timezone', 'Asia/Shanghai')
+    close_hour, close_minute = _close_time(settings.get('library_close'))
+    current = now.astimezone(ZoneInfo(tz_name))
+    today = current.date()
+    after_close = (current.hour, current.minute) >= (close_hour, close_minute)
+    tomorrow = today + timedelta(days=1)
+    return {
+        'timezone': tz_name,
+        'today_date': today.isoformat(),
+        'tomorrow_date': tomorrow.isoformat(),
+        'default_create_date': tomorrow.isoformat() if after_close else today.isoformat(),
+        'after_close': after_close,
+        'market_close_time': f'{close_hour:02d}:{close_minute:02d}',
+    }
+
+
+def default_plan_day(conn, user, now):
+    return market_close_info(conn, user, now)['default_create_date']
+
+
 def plan_day(value, fallback):
     if value is None:
         return fallback
@@ -58,7 +92,8 @@ def completion(conn, user, task, value, source, now):
 
 
 def catalog(conn, user, now, day=None):
-    day = plan_day(day, local_day(conn, user, now))
+    close_info = market_close_info(conn, user, now)
+    day = plan_day(day, close_info['today_date'])
     rows = conn.execute('SELECT * FROM daily_tasks WHERE user_id=? AND plan_date=? AND archived=0 ORDER BY sort_order,id', (user, day)).fetchall()
     tasks = []
     # Reuse the established pause-aware, per-session calculation rather than
@@ -75,9 +110,20 @@ def catalog(conn, user, now, day=None):
         item.update(completed=bool(item['completed']), archived=bool(item['archived']), focus_seconds=sum(r['effective_seconds'] for r in records), focus_records=records)
         tasks.append(item)
     events = [dict(r, completed=bool(r['completed'])) for r in conn.execute('SELECT e.id,e.task_id,e.completed,e.source,e.accepted_at FROM daily_task_events e JOIN daily_tasks t ON t.id=e.task_id WHERE e.user_id=? AND t.plan_date=? ORDER BY e.id', (user, day))]
-    return {'date': day, 'timezone': get_settings(conn, user).get('timezone', 'Asia/Shanghai'), 'tasks': tasks,
-            'total': len(tasks), 'completed': sum(t['completed'] for t in tasks), 'focus_seconds': sum(t['focus_seconds'] for t in tasks),
-            'completion_records': events}
+    return {
+        'date': day,
+        'timezone': close_info['timezone'],
+        'today_date': close_info['today_date'],
+        'tomorrow_date': close_info['tomorrow_date'],
+        'default_create_date': close_info['default_create_date'],
+        'after_close': close_info['after_close'],
+        'market_close_time': close_info['market_close_time'],
+        'tasks': tasks,
+        'total': len(tasks),
+        'completed': sum(t['completed'] for t in tasks),
+        'focus_seconds': sum(t['focus_seconds'] for t in tasks),
+        'completion_records': events,
+    }
 
 
 def heatmap(conn, user, now, day_count):
@@ -103,7 +149,7 @@ def summary(conn, user, now):
 
 def upsert(conn, user, payload, now):
     source = source_name(payload.get('source', 'agent'))
-    day = plan_day(payload.get('date'), local_day(conn, user, now))
+    day = plan_day(payload.get('date'), default_plan_day(conn, user, now))
     entries = payload.get('tasks')
     if not isinstance(entries, list) or not 1 <= len(entries) <= 100:
         raise ReporterError('tasks_array_required')
@@ -189,7 +235,7 @@ def agent_prompt(details):
         f"1. GET {details['today_url']} 读取账户时区下的今日 tasks、completed/total、focus_seconds、completion_records，以及 subjects/focus_items 目录。可选 ?date=YYYY-MM-DD 读取指定计划日。",
         f"2. POST {details['report_url']}，Content-Type: application/json。最简 JSON：" + '{"tasks":[{"title":"完成一套数学模拟"}]}。',
         '完整示例：{"source":"my_agent","date":"2026-10-24","tasks":[{"external_id":"math-paper-01","title":"完成一套数学模拟","note":"先限时，再订正","target_minutes":120,"subject_id":1,"focus_item_id":2}]}。',
-        "source 可省略，默认 agent，建议每个系统固定一个英文标识。date 可省略，使用服务端账户今日。external_id 可省略，按规范化任务名生成；需要改名时应固定 external_id。相同来源、日期及外部 ID 幂等更新，省略项不会删除旧任务。",
+        "source 可省略，默认 agent，建议每个系统固定一个英文标识。date 可省略，收盘前使用服务端账户今日，收盘后自动归入明日。external_id 可省略，按规范化任务名生成；需要改名时应固定 external_id。相同来源、日期及外部 ID 幂等更新，省略项不会删除旧任务。",
         "subject_id/focus_item_id 使用 GET 返回的本账户目录 ID，可省略；有项目时科目需匹配。target_minutes 为 0–1440 整数，可省略；note 可省略。archived=true 移出任务但保留历史；省略 completed 不会重置完成状态。",
         f"3. GET {details['today_url']} 可随时查看用户在 APP 中归类的真实专注记录与完成状态。一个任务可关联多段专注，focus_seconds 自动扣除暂停，重复保存不重复计时。",
         f"确需主动更正完成状态时，POST {details['completion_url']}，JSON " + '{"task_id":目录中的数字ID,"completed":true,"expected_revision":读取到的revision}。false 可撤销完成；409 daily_task_changed 时重新读取，不盲目覆盖。',
@@ -292,7 +338,7 @@ def _validate_subject_item(conn, user, subject_id, item_id):
 
 
 def create_manual_task(conn, user, data, now):
-    day = plan_day(data.get('date'), local_day(conn, user, now))
+    day = plan_day(data.get('date'), default_plan_day(conn, user, now))
     title = text(data.get('title'), 120, 'invalid_task_title', True)
     note = text(data.get('note', ''), 2000, 'invalid_task_note')
     target = _validate_target_minutes(data.get('target_minutes'))

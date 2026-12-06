@@ -2,7 +2,7 @@
   const clock = window.DashboardClock;
   const responseTimes = new WeakMap();
   let requestSequence = 0, focusViewRevision = 0;
-  const state = { dashboard: null, dashboardFetchedAt: null, dashboardSignature: null, scoreChart: null, focusTrendChart: null, heatResizeObserver: null, heatGeometryUpdate: null, heatWindowStart: null, heatHistoryLength: 0, summaryCharts: [], secondTasks: new Map(), secondTimer: null, syncTimer: null, heartbeatTimer: null, heartbeatFailureTimer: null, heartbeatFailureSince: null, heartbeatInFlight: false, syncLost: false, foregroundContinuous: true, focusRecoverySessionId: null, syncing: false, wakeLock: null, wakeRetry: null, starting: false, ending: false, pausing: false, locking: false, settling: false, confirmResolver: null, investmentRange: "week", activityView: "index", insightView: "comparison", summaryReturnView: "comparison", restStartedAt: null, lastActiveSnapshot: null, recentlyEnded: null, nativeStateSignature: null, leaderboardRank: null, quickFocus: { pinned: [], recent: [] }, focusLaunch: { subjectId: null, itemId: null }, scoreEntry: { subjects: [], selection: { subject: null, hundreds: 0, tens: 0, ones: 0 } } };
+  const state = { dashboard: null, dashboardFetchedAt: null, dashboardSignature: null, scoreChart: null, focusTrendChart: null, heatResizeObserver: null, heatGeometryUpdate: null, heatWindowStart: null, heatHistoryLength: 0, summaryCharts: [], secondTasks: new Map(), secondTimer: null, syncTimer: null, heartbeatTimer: null, heartbeatFailureTimer: null, heartbeatFailureSince: null, heartbeatInFlight: false, syncLost: false, foregroundContinuous: true, focusRecoverySessionId: null, syncing: false, wakeLock: null, wakeRetry: null, starting: false, ending: false, pausing: false, locking: false, settling: false, confirmResolver: null, focusLockResolver: null, lockExpirySyncKey: null, investmentRange: "week", activityView: "index", insightView: "comparison", summaryReturnView: "comparison", restStartedAt: null, lastActiveSnapshot: null, recentlyEnded: null, nativeStateSignature: null, leaderboardRank: null, quickFocus: { pinned: [], recent: [] }, focusLaunch: { subjectId: null, itemId: null }, scoreEntry: { subjects: [], selection: { subject: null, hundreds: 0, tens: 0, ones: 0 } } };
   const DAILY_TARGET_SECONDS = 7 * 3600;
   const chartColor = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   const quickFocusCount = () => Number(window.DashboardUI?.preferences.quick_focus_count || 4);
@@ -683,6 +683,7 @@
       modal.addEventListener("cancel", (event) => { event.preventDefault(); resolveConfirmation(false); });
       modal.addEventListener("close", () => { if (state.confirmResolver) resolveConfirmation(false); });
     }
+    bindFocusLockDialog();
     document.querySelectorAll("form[data-confirm]").forEach((form) => form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const confirmed = await requestConfirmation({ title: form.dataset.confirmTitle, message: form.dataset.confirmMessage, label: form.dataset.confirmLabel, tone: form.dataset.confirmTone });
@@ -1950,17 +1951,125 @@
     nativeAction(state.dashboard?.focus?.active?.paused_at ? "resume" : "pause");
   }
 
-  function updateFocusLockControl(active) {
+  function formatLockCountdown(seconds) {
+    const value = Math.max(0, Math.ceil(Number(seconds) || 0));
+    if (value >= 3600) {
+      return `${Math.floor(value / 3600)}:${String(Math.floor((value % 3600) / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`;
+    }
+    return `${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`;
+  }
+
+  function focusLockState(active, now = serverNow()) {
+    if (!active?.focus_locked) return { locked: false, untilMs: null, remainingSec: 0 };
+    const untilMs = active.focus_locked_until ? Date.parse(active.focus_locked_until) : NaN;
+    if (!Number.isFinite(untilMs)) return { locked: true, untilMs: null, remainingSec: null };
+    const remainingSec = Math.max(0, Math.ceil((untilMs - now) / 1000));
+    return { locked: remainingSec > 0, untilMs, remainingSec };
+  }
+
+  function updateFocusLockPreview(minutes) {
+    const output = $("#focus-lock-until");
+    if (!output) return;
+    const value = Number(minutes);
+    if (!Number.isInteger(value) || value < 1 || value > 480) {
+      output.textContent = "请输入 1–480 分钟";
+      return;
+    }
+    const targetMs = serverNow() + value * 60000;
+    const sameDay = accountDateKey(targetMs) === accountDateKey(serverNow());
+    output.textContent = `${sameDay ? "" : "次日 "}${accountClock(targetMs, false)}`;
+  }
+
+  function syncFocusLockPresetSelection(minutes) {
+    const value = String(minutes ?? "");
+    document.querySelectorAll("#focus-lock-modal [data-lock-preset]").forEach((button) => {
+      button.classList.toggle("is-selected", button.dataset.lockPreset === value);
+    });
+    updateFocusLockPreview(Number(minutes));
+  }
+
+  function requestFocusLockDuration(active) {
+    const modal = $("#focus-lock-modal");
+    if (!modal) return Promise.resolve(30);
+    if (state.focusLockResolver) resolveFocusLock(null);
+    const input = $("#focus-lock-minutes");
+    const planned = Number(active?.planned_minutes);
+    const initial = Number.isInteger(planned) && planned >= 1 && planned <= 480 ? planned : 30;
+    if (input) input.value = String(initial);
+    syncFocusLockPresetSelection(initial);
+    modal.showModal();
+    (modal.querySelector(`[data-lock-preset="${initial}"]`) || $("#focus-lock-submit"))?.focus?.({ preventScroll: true });
+    return new Promise((resolve) => { state.focusLockResolver = resolve; });
+  }
+
+  function resolveFocusLock(minutes) {
+    const resolve = state.focusLockResolver;
+    state.focusLockResolver = null;
+    const modal = $("#focus-lock-modal");
+    if (modal?.open) modal.close();
+    resolve?.(minutes);
+  }
+
+  function bindFocusLockDialog() {
+    const modal = $("#focus-lock-modal");
+    if (!modal || modal.dataset.lockDialogBound) return;
+    modal.dataset.lockDialogBound = "1";
+    const input = $("#focus-lock-minutes");
+    const form = $("#focus-lock-form");
+    modal.querySelectorAll("[data-lock-preset]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const value = Number(button.dataset.lockPreset);
+        if (input) input.value = String(value);
+        syncFocusLockPresetSelection(value);
+      });
+    });
+    input?.addEventListener("input", () => syncFocusLockPresetSelection(input.value.trim()));
+    $("#focus-lock-cancel")?.addEventListener("click", () => resolveFocusLock(null));
+    form?.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const minutes = Number(String(input?.value || "").trim());
+      if (!Number.isInteger(minutes) || minutes < 1 || minutes > 480) {
+        showToast("锁定时长请填写 1–480 的整数分钟");
+        input?.focus();
+        return;
+      }
+      resolveFocusLock(minutes);
+    });
+    modal.addEventListener("cancel", (event) => { event.preventDefault(); resolveFocusLock(null); });
+    modal.addEventListener("click", (event) => { if (event.target === modal) resolveFocusLock(null); });
+    modal.addEventListener("close", () => { if (state.focusLockResolver) resolveFocusLock(null); });
+  }
+
+  function updateFocusLockControl(active, now = serverNow()) {
     const status = $("#focus-trust-state");
     const track = $("#lock-focus");
     if (!status || !track) return;
-    const trusted = active?.trusted !== false;
-    const locked = Boolean(active?.focus_locked);
-    status.classList.toggle("untrusted", !trusted && !state.syncLost);
+    const info = focusLockState(active, now);
+    const locked = info.locked;
+    if (active?.focus_locked && info.untilMs !== null && !locked) {
+      const expireKey = `${active.id}:${active.focus_locked_until}`;
+      if (state.lockExpirySyncKey !== expireKey) {
+        state.lockExpirySyncKey = expireKey;
+        active.focus_locked = false;
+        active.focus_locked_until = null;
+        showToast("锁定签约已到期，已恢复非锁定状态");
+        loadDashboard().catch(() => {});
+      }
+    }
+    status.classList.remove("untrusted");
+    status.classList.toggle("is-locked", locked && !state.syncLost);
     status.classList.toggle("sync-lost", state.syncLost);
-    status.querySelector("b").textContent = state.syncLost ? "失去同步" : trusted ? "受信" : "非受信";
+    const labelNode = status.querySelector("span");
+    if (labelNode) labelNode.textContent = "锁定状态";
+    status.querySelector("b").textContent = state.syncLost
+      ? "失去同步"
+      : locked
+        ? (info.remainingSec !== null ? `剩 ${formatLockCountdown(info.remainingSec)}` : "已锁定")
+        : "未锁定";
     track.classList.toggle("locked", locked);
-    track.querySelector(".drag-label").textContent = locked ? "专注已锁定" : "锁定专注";
+    track.querySelector(".drag-label").textContent = locked
+      ? (info.untilMs !== null ? `已锁至 ${accountClock(info.untilMs, false)}` : "专注已锁定")
+      : "锁定专注";
     const thumb = track.querySelector(".drag-thumb");
     if (!window.gsap || !thumb) return;
     const slider = commitSliders.get(track), drag = window.Draggable?.get(thumb);
@@ -2056,6 +2165,7 @@
       const runtime = nativeRuntime();
       $("#focus-timer").textContent = runtime.sessionId === active.id ? runtime.timer : formatSeconds(elapsed);
       $("#focus-window").textContent = "\u00a0";
+      updateFocusLockControl(active, now);
     };
     setSecondTask("focus", tick);
     initDragEnd();
@@ -2068,7 +2178,7 @@
     const windowSignature = (value) => [value?.start, value?.end, value?.total_seconds];
     const active = data.focus?.active;
     return JSON.stringify({
-      active: active ? [active.id, active.subject, active.started_at, active.status, active.paused_at, active.paused_seconds, active.focus_locked, active.trusted] : null,
+      active: active ? [active.id, active.subject, active.started_at, active.status, active.paused_at, active.paused_seconds, active.focus_locked, active.focus_locked_until] : null,
       recent: (data.focus?.recent || []).map((item) => [item.id, item.status, item.ended_at]),
       scores: (data.score_history || []).map((item) => [item.id, item.subject, item.exam_date, item.score, item.target]),
       modes: (data.focus_items || data.focus_modes || []).map((item) => [item.id, item.label || item.subject, item.sort_order]),
@@ -2296,7 +2406,7 @@
       markHeartbeatSuccess();
       if (result.recovered) {
         await refreshCurrentPage();
-        showToast("连接已恢复，继续以受信模式专注");
+        showToast("连接已恢复，继续专注");
       } else if (sessionId && result.status === "completed") {
         state.focusRecoverySessionId = null;
         await refreshCurrentPage();
@@ -2610,20 +2720,41 @@
 
   function initDragLock() {
     const track = $("#lock-focus");
-    bindCommitSlider(track, () => canManageOwnFocus() && Boolean(state.dashboard?.focus?.active) && !state.dashboard.focus.active.focus_locked && !state.locking && !state.settling, commitFocusLock, (max) => state.dashboard?.focus?.active?.focus_locked ? max : 0);
+    bindCommitSlider(
+      track,
+      () => canManageOwnFocus() && Boolean(state.dashboard?.focus?.active) && !focusLockState(state.dashboard.focus.active).locked && !state.locking && !state.settling,
+      commitFocusLock,
+      (max) => focusLockState(state.dashboard?.focus?.active).locked ? max : 0,
+    );
   }
 
   async function commitFocusLock(track, thumb) {
     const active = state.dashboard?.focus?.active;
-    if (!active || state.locking || state.settling || active.focus_locked) return;
+    if (!active || state.locking || state.settling || focusLockState(active).locked) return;
+    const durationMinutes = await requestFocusLockDuration(active);
+    if (!durationMinutes) {
+      resetCommitSlider(track, thumb);
+      return;
+    }
     state.locking = true;
     try {
-      await api("/api/focus/lock", { method: "POST", body: JSON.stringify({ session_id: active.id }) });
+      const result = await api("/api/focus/lock", {
+        method: "POST",
+        body: JSON.stringify({ session_id: active.id, duration_minutes: durationMinutes }),
+      });
+      state.lockExpirySyncKey = null;
       await loadDashboard();
-      showToast("本段专注已锁定");
+      const untilIso = result?.session?.focus_locked_until;
+      const untilText = untilIso ? `，预计至 ${accountClock(Date.parse(untilIso), false)}` : "";
+      showToast(`已签约锁定 ${durationMinutes} 分钟${untilText}`);
     } catch (error) {
       resetCommitSlider(track, thumb);
-      showToast(error.message);
+      const message = error.message === "invalid_lock_duration"
+        ? "锁定时长请填写 1–480 的整数分钟"
+        : error.message === "focus_already_locked"
+          ? "当前专注已在锁定签约中"
+          : error.message;
+      showToast(message);
     } finally {
       state.locking = false;
     }

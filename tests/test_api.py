@@ -269,13 +269,23 @@ def test_focus_pause_resume_and_lock_are_persisted(authenticated_client):
     resumed = authenticated_client.post("/api/focus/pause", json={"session_id": started["id"], "paused": False})
     assert resumed.get_json()["session"]["paused_at"] is None
 
-    locked = authenticated_client.post("/api/focus/lock", json={"session_id": started["id"]})
+    assert authenticated_client.post("/api/focus/lock", json={"session_id": started["id"]}).status_code == 400
+    assert authenticated_client.post("/api/focus/lock", json={"session_id": started["id"], "duration_minutes": 0}).status_code == 400
+    assert authenticated_client.post("/api/focus/lock", json={"session_id": started["id"], "duration_minutes": 481}).status_code == 400
+    assert authenticated_client.post("/api/focus/lock", json={"session_id": started["id"], "duration_minutes": True}).status_code == 400
+
+    locked = authenticated_client.post("/api/focus/lock", json={"session_id": started["id"], "duration_minutes": 45})
     assert locked.status_code == 200
-    assert locked.get_json()["session"]["focus_locked"] is True
-    assert locked.get_json()["session"]["trusted"] is False
+    locked_session = locked.get_json()["session"]
+    assert locked_session["focus_locked"] is True
+    assert locked_session["focus_locked_until"] is not None
+    assert locked_session["focus_lock_remaining_seconds"] > 0
+    assert locked_session["trusted"] is True
+    assert authenticated_client.post("/api/focus/lock", json={"session_id": started["id"], "duration_minutes": 15}).status_code == 409
     active = authenticated_client.get("/api/dashboard").get_json()["focus"]["active"]
     assert active["focus_locked"] is True
-    assert active["trusted"] is False
+    assert active["focus_locked_until"] == locked_session["focus_locked_until"]
+    assert active["trusted"] is True
 
 
 def test_guest_foreground_heartbeat_is_allowed(authenticated_client):
