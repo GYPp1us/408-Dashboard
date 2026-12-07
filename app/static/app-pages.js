@@ -147,12 +147,82 @@
       const items=taskItems(task);
       const expected=taskMinutes(task,items.length===1?items[0]:null);
       const launchable=!task.completed&&items.length>0;
-      return `<article class="app-home-task${task.completed?' is-complete':''}"><button type="button" class="app-task-complete" data-home-task="${task.id}" aria-label="${task.completed?'撤销完成':'标记完成'} ${esc(task.title)}" aria-pressed="${task.completed}" ${overviewSaving?'disabled':''}>${window.StatusIcons.completion(task.completed)}</button><div><strong>${esc(task.title)}</strong><span>${duration(task.focus_seconds)}${expected?' · 预期 '+esc(minutes(expected)):''}</span></div>${launchable?`<button type="button" class="ui-button ui-button--quiet app-task-launch" data-start-home-task="${task.id}" aria-expanded="${task.id===launchTaskId}">定时</button>${taskLaunch(task,items)}`:''}</article>`;
+      const slideComplete=!task.completed?`<div class="app-task-complete-slider" data-slide-complete-task="${task.id}" data-slide-scope="home" data-swipe-ignore="1" role="group" aria-label="滑动完成 ${esc(task.title)}" ${overviewSaving?'aria-disabled="true"':''}><div class="app-task-slider-fill"></div><span class="app-task-slider-label">滑动完成</span><span class="app-task-slider-thumb" role="button" tabindex="0" aria-label="滑动完成 ${esc(task.title)}">→</span></div>`:'';
+      const actions=(launchable||slideComplete)?`<div class="app-home-task-actions">${launchable?`<button type="button" class="ui-button ui-button--quiet app-task-launch" data-start-home-task="${task.id}" aria-expanded="${task.id===launchTaskId}">定时</button>`:''}${slideComplete}</div>`:'';
+      return `<article class="app-home-task${task.completed?' is-complete':''}"><button type="button" class="app-task-complete" data-home-task="${task.id}" aria-label="${task.completed?'撤销完成':'标记完成'} ${esc(task.title)}" aria-pressed="${task.completed}" ${overviewSaving?'disabled':''}>${window.StatusIcons.completion(task.completed)}</button><div class="app-home-task-copy"><strong>${esc(task.title)}</strong><span>${duration(task.focus_seconds)}${expected?' · 预期 '+esc(minutes(expected)):''}</span></div>${actions}${launchable?taskLaunch(task,items):''}</article>`;
     }).join('')||'<p>今天还没有任务。<button type="button" class="ui-button ui-button--quiet" data-home-add-toggle>手动添加</button> 或 <button type="button" class="ui-button ui-button--quiet" data-open-plan-integration>接入 Agent</button></p>';
+    bindCompleteSliders(host);
     host.scrollTop=scroll;
     const count=$('#app-home-plan [data-daily-plan-count]');count.textContent=`${overview.completed} / ${overview.total} 已完成`;
     const percent=overview.total?Math.round(100*overview.completed/overview.total):0;
     const track=$('.app-home-plan-track');track.setAttribute('aria-valuenow',String(percent));track.firstElementChild.style.width=percent+'%';
+  }
+  function bindCompleteSliders(container){
+    if(!container)return;
+    container.querySelectorAll('[data-slide-complete-task]').forEach(track=>{
+      if(track.dataset.sliderBound)return;
+      track.dataset.sliderBound='1';
+      const thumb=track.querySelector('.app-task-slider-thumb');
+      const fill=track.querySelector('.app-task-slider-fill');
+      if(!thumb||!fill)return;
+      const taskId=Number(track.dataset.slideCompleteTask);
+      const scope=track.dataset.slideScope||'home';
+      let dragging=null;
+      const maxX=()=>Math.max(1,track.clientWidth-thumb.offsetWidth-6);
+      const setPos=(x,animate=false)=>{
+        const max=maxX(),clamped=Math.max(0,Math.min(max,x)),ratio=clamped/max;
+        thumb.style.transition=animate?'transform 180ms ease-out':'none';
+        fill.style.transition=animate?'width 180ms ease-out':'none';
+        thumb.style.transform=`translateX(${clamped.toFixed(1)}px)`;
+        fill.style.width=`${(thumb.offsetWidth+3+clamped).toFixed(1)}px`;
+        track.classList.toggle('is-armed',ratio>=0.72);
+        return ratio;
+      };
+      const commit=()=>{
+        if(track.getAttribute('aria-disabled')==='true')return;
+        if(scope==='home'?overviewSaving:busy)return;
+        track.setAttribute('aria-disabled','true');
+        track.classList.add('is-committing');
+        setPos(maxX(),true);
+        thumb.innerHTML=window.StatusIcons.completion(true);
+        if(scope==='home')completeOverview(taskId);
+        else completeTask(taskId);
+      };
+      const onDown=event=>{
+        if(track.getAttribute('aria-disabled')==='true'||event.button>0)return;
+        event.stopPropagation();
+        const scale=window.MutsumiViewport?.elementScale?.(track)||1;
+        dragging={id:event.pointerId,startX:event.clientX,scale,x:0};
+        try{track.setPointerCapture(event.pointerId);}catch(_){}
+        track.classList.add('is-dragging');
+      };
+      const onMove=event=>{
+        if(!dragging||event.pointerId!==dragging.id)return;
+        event.stopPropagation();
+        const dx=(event.clientX-dragging.startX)/dragging.scale;
+        dragging.x=Math.max(0,dx);
+        setPos(dragging.x,false);
+      };
+      const onUp=event=>{
+        if(!dragging||event.pointerId!==dragging.id)return;
+        const dx=(event.clientX-dragging.startX)/dragging.scale;
+        const cancelled=event.type==='pointercancel';
+        try{track.releasePointerCapture(event.pointerId);}catch(_){}
+        dragging=null;
+        track.classList.remove('is-dragging');
+        if(!cancelled&&setPos(dx,false)>=0.72)commit();
+        else setPos(0,true);
+      };
+      track.addEventListener('pointerdown',onDown);
+      track.addEventListener('pointermove',onMove);
+      track.addEventListener('pointerup',onUp);
+      track.addEventListener('pointercancel',onUp);
+      thumb.addEventListener('keydown',event=>{
+        if(event.key!=='Enter'&&event.key!==' ')return;
+        event.preventDefault();
+        commit();
+      });
+    });
   }
   async function refreshOverview(){
     const revision=data().daily_plan?.revision;
@@ -199,6 +269,7 @@
   function paint(html){
     const scroll=content.querySelector('.app-task-list')?.scrollTop||0;
     content.innerHTML=html;const list=content.querySelector('.app-task-list');if(list)list.scrollTop=scroll;
+    bindCompleteSliders(content);
     tick(window.DashboardClock?.lastFrame() || {nowEpochMs:Date.now()});
   }
   function message(text){const host=content?.querySelector('[data-app-message]');if(host)host.textContent=text;}
@@ -209,8 +280,9 @@
     if(!radio&&editingTaskId===task.id){
       return `<article class="app-task-row is-editing" data-task-row="${task.id}">${taskEditorForm('edit',task)}</article>`;
     }
+    const pageSlider=!radio&&!task.completed?`<div class="app-task-complete-slider" data-slide-complete-task="${task.id}" data-slide-scope="page" data-swipe-ignore="1" role="group" aria-label="滑动完成 ${esc(task.title)}" ${busy?'aria-disabled="true"':''}><div class="app-task-slider-fill"></div><span class="app-task-slider-label">滑动完成</span><span class="app-task-slider-thumb" role="button" tabindex="0" aria-label="滑动完成 ${esc(task.title)}">→</span></div>`:'';
     const manage=radio?`<b class="app-task-state" aria-label="${task.completed?'已完成':'进行中'}">${task.completed?window.StatusIcons.completion():'进行中'}</b>`
-      :`<div class="app-task-actions"><button type="button" class="ui-button ui-button--quiet ui-button--sm" data-edit-task="${task.id}">编辑</button><button type="button" class="ui-button ui-button--quiet ui-button--sm app-task-delete" data-delete-task="${task.id}">删除</button></div>`;
+      :`<div class="app-task-actions">${pageSlider}<button type="button" class="ui-button ui-button--quiet ui-button--sm" data-edit-task="${task.id}">编辑</button><button type="button" class="ui-button ui-button--quiet ui-button--sm app-task-delete" data-delete-task="${task.id}">删除</button></div>`;
     return `<${radio?'label':'article'} class="app-task-row${task.completed?' is-complete':''}${selected?' is-selected':''}" data-task-row="${task.id}">${radio?`<input type="radio" name="recap-task" value="${task.id}" ${selected?'checked':''}>`:`<button type="button" class="app-task-complete" data-complete-task="${task.id}" aria-label="${task.completed?'撤销完成':'标记完成'} ${esc(task.title)}" aria-pressed="${task.completed}">${window.StatusIcons.completion(task.completed)}</button>`}<div class="app-task-copy"><strong>${esc(task.title)}</strong><span>${esc(duration(task.focus_seconds))} 已投入${task.target_minutes?' / '+esc(minutes(task.target_minutes)):''} · ${task.focus_records.length} 段</span>${task.note?`<small>${esc(task.note)}</small>`:''}</div>${manage}</${radio?'label':'article'}>`;
   }
   function dateAt(epoch,zone){const parts=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(epoch));const p=Object.fromEntries(parts.map(part=>[part.type,part.value]));return `${p.year}-${p.month}-${p.day}`;}
