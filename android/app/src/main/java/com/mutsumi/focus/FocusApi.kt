@@ -13,6 +13,48 @@ object FocusApi {
     data class Result(val successful: Boolean, val status: Int, val state: FocusRuntimeState? = null)
     data class StateResult(val successful: Boolean, val status: Int, val state: FocusRuntimeState? = null,
                            val islandContext: IslandContext? = null)
+    data class NfcTapResult(
+        val ok: Boolean,
+        val status: Int,
+        val changed: Boolean = false,
+        val ruleName: String = "",
+        val localTime: String = "",
+        val timeWindow: String = "",
+        val errorCode: String = "",
+    )
+
+    fun tapNfcCheckin(baseUrl: String, token: String, tagUid: String): NfcTapResult {
+        val state = FocusRuntimeState(baseUrl = baseUrl)
+        val connection = (URL(state.baseUrl + "/api/checkins/nfc/tap").openConnection() as HttpURLConnection)
+        return try {
+            connection.requestMethod = "POST"
+            configure(connection, state)
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json")
+            val payload = JSONObject().apply {
+                put("token", token)
+                if (tagUid.isNotBlank()) put("tag_uid", tagUid)
+            }.toString()
+            connection.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val data = runCatching { JSONObject(body) }.getOrNull()
+            NfcTapResult(
+                ok = status in 200..299 && data?.optBoolean("ok", false) == true,
+                status = status,
+                changed = data?.optBoolean("changed", false) == true,
+                ruleName = data?.optString("rule_name").orEmpty(),
+                localTime = data?.optString("local_time").orEmpty(),
+                timeWindow = data?.optString("time_window").orEmpty().takeUnless { it == "null" }.orEmpty(),
+                errorCode = data?.optString("error").orEmpty(),
+            )
+        } catch (_: Exception) {
+            NfcTapResult(ok = false, status = 0)
+        } finally {
+            connection.disconnect()
+        }
+    }
 
     fun heartbeat(state: FocusRuntimeState, foreground: Boolean): Result? = if (!foreground) null else post(
         state,

@@ -21,6 +21,9 @@ data class AtomicIslandLayout(
     val middleLabel: String = "",
     val dayOffset: Int = 0,
     val displayNode: Int = 0,
+    val subInfo: Int = 2,
+    val progressState: Int? = null,
+    val islandClick: Int = 0,
 ) {
     enum class Glyph { BRAND, START, COMPLETE }
     enum class Click { PRIMARY, HOME }
@@ -28,16 +31,30 @@ data class AtomicIslandLayout(
 
     fun wire(forceShowCard: Boolean?, palette: IslandPalette = IslandPalette.fallback("clay", FocusMode.IDLE), showSeconds: Int = 0): Map<String, Any> {
         val accent = palette.accent
+        val resolvedProgressState = progressState ?: if (completed) 1 else 0
         val base = linkedMapOf<String, Any>(
             "notification.superx.baseInfos.icon" to Glyph.BRAND,
             "notification.superx.baseInfos.title" to title,
             "notification.superx.baseInfos.content" to subtitle,
-            "notification.superx.baseInfos.subInfo" to 2,
-            "notification.superx.baseInfos.subText" to button.label,
-            "notification.superx.baseInfos.subTextColor" to palette.buttonText,
-            "notification.superx.baseInfos.subCapsuleBgColor" to accent,
-            "notification.superx.baseInfos.subInfoClickResp" to Click.PRIMARY,
+            "notification.superx.baseInfos.subInfo" to subInfo,
         )
+        when (subInfo) {
+            2 -> {
+                base["notification.superx.baseInfos.subText"] = button.label
+                base["notification.superx.baseInfos.subTextColor"] = palette.buttonText
+                base["notification.superx.baseInfos.subCapsuleBgColor"] = accent
+                base["notification.superx.baseInfos.subInfoClickResp"] = Click.PRIMARY
+            }
+            5 -> {
+                base["notification.superx.baseInfos.subProgress"] = progress
+                base["notification.superx.baseInfos.subProgressColor"] = accent
+                base["notification.superx.baseInfos.subProgressBgColor"] = palette.progressBackground
+                base["notification.superx.baseInfos.progressState"] = resolvedProgressState
+            }
+            6 -> {
+                base["notification.superx.baseInfos.loadingColor"] = accent
+            }
+        }
         val info: Map<String, Any> = when (template) {
             1 -> linkedMapOf(
                 "notification.superx.infos.coreInfo" to core,
@@ -50,6 +67,7 @@ data class AtomicIslandLayout(
                 "notification.superx.infos.progressColor" to accent,
                 "notification.superx.infos.BgColor" to palette.progressBackground,
             )
+            4 -> emptyMap()
             else -> linkedMapOf(
                 "notification.superx.infos.leftMain" to leftValue,
                 "notification.superx.infos.leftSub" to leftLabel,
@@ -67,7 +85,7 @@ data class AtomicIslandLayout(
                 "island.superx.rightInfo.progressValue" to progress,
                 "island.superx.rightInfo.progressColor" to accent,
                 "island.superx.rightInfo.progressBgColor" to palette.progressBackground,
-                "island.superx.rightInfo.progressState" to if (completed) 1 else 0,
+                "island.superx.rightInfo.progressState" to resolvedProgressState,
             )
             3 -> mapOf("island.superx.rightInfo.loadingColor" to accent)
             else -> mapOf("island.superx.rightInfo.content" to rightText)
@@ -78,7 +96,7 @@ data class AtomicIslandLayout(
                 "island.superx.leftInfo.content" to collapsedText),
             "island.superx.rightTemplate" to rightTemplate,
             "island.superx.rightInfo" to right,
-            "island.superx.islandClick" to 0,
+            "island.superx.islandClick" to islandClick,
             "island.superx.clickResp" to Click.HOME,
             "island.superx.template" to template,
             "island.superx.baseInfos" to base,

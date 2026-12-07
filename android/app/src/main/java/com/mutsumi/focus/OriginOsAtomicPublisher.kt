@@ -34,6 +34,10 @@ class OriginOsAtomicPublisher(private val context: Context) {
         manager.createNotificationChannel(NotificationChannel(CHANNEL_REMINDER, "暂停和离开提醒", NotificationManager.IMPORTANCE_HIGH).apply {
             description = "原子岛不可用时的暂停和离开提醒"
         })
+        manager.createNotificationChannel(NotificationChannel(CHANNEL_NFC, "NFC 打卡确认", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "原子岛不可用时的 NFC 贴卡即时确认"
+            setShowBadge(false)
+        })
     }
 
     fun usesAtomicIsland(): Boolean {
@@ -59,20 +63,23 @@ class OriginOsAtomicPublisher(private val context: Context) {
                          forceShowCard: Boolean? = null, now: Long = System.currentTimeMillis(),
                          atomicAvailable: Boolean = usesAtomicIsland(), showSeconds: Int = 0,
                          countdown: IslandContext.Countdown? = null, systemTimer: AtomicSystemTimer? = null,
-                         taskSync: IslandContext.TaskSync? = null): Notification {
+                         taskSync: IslandContext.TaskSync? = null, nfcBanner: NfcCheckinBanner? = null): Notification {
         val due = store.due(now)
-        val layout = AtomicIslandLayout.from(if (due != null) store.reminderState(now) else state,
+        val layout = nfcBanner?.toAtomicLayout() ?: AtomicIslandLayout.from(if (due != null) store.reminderState(now) else state,
             due, now, store.remindersClosed(state), countdown, taskSync)
         val colors = palette(state)
         val home = openIntent("home", 1)
+        val noJump = serviceIntent(FocusService.ACTION_DISMISS, 3, state)
+        val cardTap = if (nfcBanner != null) noJump else home
         val primary = when (layout.button.action) {
             "resume" -> serviceIntent(FocusService.ACTION_RESUME, 2, state)
             "pause" -> serviceIntent(FocusService.ACTION_PAUSE, 2, state)
             "endRest" -> serviceIntent(FocusService.ACTION_END_REST, 2, state)
             "closeReminders" -> muteIntent(2)
+            "" -> noJump
             else -> openIntent(layout.button.action, 2)
         }
-        val content = if (retryAction.isNotBlank()) {
+        val content = if (nfcBanner != null) layout.subtitle else if (retryAction.isNotBlank()) {
             if (layout.button.action == "closeReminders") "操作未确认，可关闭本次提醒"
             else "操作未确认，请再次点击${layout.button.label}"
         } else when (layout.template) {
@@ -85,9 +92,11 @@ class OriginOsAtomicPublisher(private val context: Context) {
             .setSmallIcon(R.drawable.ic_notification).setColor(colors.accent)
             .setContentTitle(layout.title).setContentText(content)
             .setStyle(Notification.BigTextStyle().bigText(content))
-            .setContentIntent(home).setOnlyAlertOnce(true).setOngoing(state.mode != FocusMode.IDLE)
+            .setContentIntent(cardTap).setOnlyAlertOnce(true).setOngoing(state.mode != FocusMode.IDLE)
             .setShowWhen(false).setVisibility(Notification.VISIBILITY_PUBLIC).setCategory(Notification.CATEGORY_STATUS)
-            .addAction(Notification.Action.Builder(null, layout.button.label, primary).build())
+        if (layout.button.label.isNotBlank()) {
+            builder.addAction(Notification.Action.Builder(null, layout.button.label, primary).build())
+        }
         // The vivo template already has a per-second clock. Running a second
         // Android chronometer / ProgressStyle can restart its compact card.
         if (!atomicAvailable && state.mode == FocusMode.FOCUSING) builder.setUsesChronometer(true)
@@ -107,12 +116,13 @@ class OriginOsAtomicPublisher(private val context: Context) {
         }
         if (isVivoDevice()) {
             val extras = VivoAtomicPayload.create(context, R.drawable.ic_atomic, operation.value,
-                BuildConfig.VIVO_ATOMIC_SCENE, layout.title, content, layout.rightText, home,
+                BuildConfig.VIVO_ATOMIC_SCENE, layout.title, content, layout.rightText, cardTap,
                 BuildConfig.VIVO_HISTORICAL_ISLAND_ONLY, store.nextAtomicRecord(), "focus:${state.sessionId}")
             if (operation != AtomicOperation.END && !BuildConfig.VIVO_HISTORICAL_ISLAND_ONLY) {
                 val wire = layout.wire(forceShowCard, colors, showSeconds)
-                extras.putAll(wireBundle(systemTimer?.wire(wire, android.os.SystemClock.elapsedRealtime()) ?: wire, primary, home, colors))
-                if (atomicAvailable && supportsSystemTimer()) extras.putInt("notification.superx.displays", 0x111)
+                val activeSystemTimer = if (nfcBanner == null) systemTimer else null
+                extras.putAll(wireBundle(activeSystemTimer?.wire(wire, android.os.SystemClock.elapsedRealtime()) ?: wire, primary, cardTap, colors))
+                if (atomicAvailable && supportsSystemTimer() && nfcBanner == null) extras.putInt("notification.superx.displays", 0x111)
                 // Keep the node stable between genuine mode changes / rounds.
                 extras.putInt("notification.superx.newNode", layout.displayNode.takeIf { it != 0 }
                     ?: (state.mode.ordinal * 100_000 + (due?.round ?: 0).coerceAtMost(99_999)))
@@ -205,13 +215,30 @@ class OriginOsAtomicPublisher(private val context: Context) {
             if (destination != "home") putExtra("focus_destination", destination)
         }, FLAGS)
 
+    fun nfcFallbackNotification(banner: NfcCheckinBanner, state: FocusRuntimeState): Notification {
+        val noJump = serviceIntent(FocusService.ACTION_DISMISS, 14, state)
+        return Notification.Builder(context, CHANNEL_NFC)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(palette(state).accent)
+            .setContentTitle(banner.title)
+            .setContentText(banner.subtitle)
+            .setCategory(Notification.CATEGORY_STATUS)
+            .setContentIntent(noJump)
+            .setAutoCancel(true)
+            .setTimeoutAfter(NfcCheckinBanner.RESULT_TTL_MS)
+            .setOnlyAlertOnce(banner.phase == NfcCheckinBanner.Phase.LOADING)
+            .build()
+    }
+
     private fun isVivoDevice(): Boolean = Build.MANUFACTURER.equals("vivo", true) || Build.BRAND.equals("vivo", true) || Build.BRAND.equals("iqoo", true)
     enum class AtomicOperation(val value: Int) { CREATE(0), UPDATE(1), END(2) }
     companion object {
         private const val FLAGS = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         const val CHANNEL_LIVE = "focus_live_v1"
         const val CHANNEL_REMINDER = "focus_reminder_v2"
+        const val CHANNEL_NFC = "focus_nfc_checkin_v1"
         const val LIVE_NOTIFICATION_ID = 4080
         const val REMINDER_NOTIFICATION_ID = 4081
+        const val NFC_NOTIFICATION_ID = 4082
     }
 }

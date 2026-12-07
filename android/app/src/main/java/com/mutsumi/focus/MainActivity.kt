@@ -1,6 +1,7 @@
 package com.mutsumi.focus
 
 import android.app.Activity
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -8,9 +9,14 @@ import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
+import android.nfc.NfcAdapter
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
@@ -49,6 +55,11 @@ class MainActivity : ComponentActivity() {
     private var chromeColor = Color.rgb(247, 248, 247)
     private var chromeDark = false
     @Volatile private var pendingFocusDestination: String? = null
+    private data class PendingNfcWrite(val tagId: Long, val uri: String, val ruleName: String, val label: String)
+    private var pendingNfcWrite: PendingNfcWrite? = null
+    @Volatile private var nfcWriteInFlight = false
+    private var resumedForNfc = false
+    private val nfcExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var geolocationCallback: GeolocationPermissions.Callback? = null
     private var geolocationOrigin: String? = null
     private var geolocationPage: String? = null
@@ -305,6 +316,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (handlePendingNfcWriteIntent(intent)) return
         FocusService.acknowledgeFromNotification(this, intent)
         pendingFocusDestination = intent.getStringExtra("focus_destination")
         deliverFocusDestination()
@@ -312,6 +324,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        resumedForNfc = true
+        updateNfcForegroundDispatch()
         updateWindowLayout()
         FocusService.setAppVisible(this, true)
         FocusService.requestReminderCheck(this)
@@ -379,6 +393,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        resumedForNfc = false
+        disableNfcForegroundDispatch()
         FocusService.setAppVisible(this, false)
         super.onPause()
     }
@@ -393,11 +409,122 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        pendingNfcWrite = null
+        nfcExecutor.shutdownNow()
         finishGeolocation(false)
         completeFileChooser(null)
         webView.removeJavascriptInterface("MutsumiAndroid")
         webView.destroy()
         super.onDestroy()
+    }
+
+    internal fun getNfcStatus(): String {
+        val adapter = NfcAdapter.getDefaultAdapter(this) ?: return "unsupported"
+        return if (adapter.isEnabled) "ready" else "disabled"
+    }
+
+    internal fun openNfcSettings() {
+        runCatching {
+            startActivity(Intent(Settings.ACTION_NFC_SETTINGS))
+        }.onFailure {
+            runCatching { startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS)) }
+        }
+    }
+
+    internal fun startNfcWrite(tagId: Long, uri: String, ruleName: String, label: String) {
+        val status = getNfcStatus()
+        if (status != "ready") {
+            val message = if (status == "disabled") "请先在系统设置中开启 NFC。" else "当前设备不支持 NFC。"
+            deliverNfcWriteResult(ok = false, tagId = tagId, uid = "", error = message, cancelled = false)
+            return
+        }
+        if (NfcCheckinCodec.parseToken(uri) == null) {
+            deliverNfcWriteResult(ok = false, tagId = tagId, uid = "", error = "无效的写卡地址。", cancelled = false)
+            return
+        }
+        pendingNfcWrite = PendingNfcWrite(tagId, uri, ruleName, label)
+        updateNfcForegroundDispatch()
+    }
+
+    internal fun cancelNfcWrite(notifyWeb: Boolean = true) {
+        val previous = pendingNfcWrite
+        pendingNfcWrite = null
+        disableNfcForegroundDispatch()
+        if (notifyWeb && previous != null) {
+            deliverNfcWriteResult(ok = false, tagId = previous.tagId, uid = "", error = "", cancelled = true)
+        }
+    }
+
+    private fun updateNfcForegroundDispatch() {
+        val adapter = NfcAdapter.getDefaultAdapter(this) ?: return
+        if (!resumedForNfc || pendingNfcWrite == null || !adapter.isEnabled) {
+            disableNfcForegroundDispatch()
+            return
+        }
+        runCatching {
+            val intent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            val pendingIntent = PendingIntent.getActivity(this, 4088, intent, flags)
+            adapter.enableForegroundDispatch(this, pendingIntent, null, null)
+        }
+    }
+
+    private fun disableNfcForegroundDispatch() {
+        runCatching { NfcAdapter.getDefaultAdapter(this)?.disableForegroundDispatch(this) }
+    }
+
+    private fun handlePendingNfcWriteIntent(intent: Intent): Boolean {
+        val action = intent.action ?: return false
+        if (action !in setOf(NfcAdapter.ACTION_TAG_DISCOVERED, NfcAdapter.ACTION_NDEF_DISCOVERED, NfcAdapter.ACTION_TECH_DISCOVERED)) {
+            return false
+        }
+        val request = pendingNfcWrite ?: return false
+        if (nfcWriteInFlight) return true
+        val tag = NfcCheckinCodec.extractTag(intent)
+        nfcWriteInFlight = true
+        nfcExecutor.execute {
+            val outcome = NfcCheckinCodec.writeTag(tag, request.uri, packageName)
+            runOnUiThread {
+                nfcWriteInFlight = false
+                if (pendingNfcWrite?.tagId == request.tagId) {
+                    pendingNfcWrite = null
+                    disableNfcForegroundDispatch()
+                }
+                vibrateNfcWrite(outcome.ok)
+                deliverNfcWriteResult(outcome.ok, request.tagId, outcome.uid, outcome.error, cancelled = false)
+            }
+        }
+        return true
+    }
+
+    private fun vibrateNfcWrite(success: Boolean) {
+        runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                getSystemService(VibratorManager::class.java)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Vibrator::class.java)
+            } ?: return
+            if (!vibrator.hasVibrator()) return
+            val effect = if (success) {
+                VibrationEffect.createOneShot(45L, VibrationEffect.DEFAULT_AMPLITUDE)
+            } else {
+                VibrationEffect.createWaveform(longArrayOf(0L, 40L, 65L, 40L), -1)
+            }
+            vibrator.vibrate(effect)
+        }
+    }
+
+    private fun deliverNfcWriteResult(ok: Boolean, tagId: Long, uid: String, error: String, cancelled: Boolean) {
+        if (!hasTrustedDocument()) return
+        val payload = org.json.JSONObject().apply {
+            put("ok", ok)
+            put("tagId", tagId)
+            put("uid", uid)
+            put("error", error)
+            put("cancelled", cancelled)
+        }.toString()
+        webView.evaluateJavascript("window.MutsumiNfc?.onWriteResult?.(${org.json.JSONObject.quote(payload)})", null)
     }
 
     fun openPermissionSetup() {

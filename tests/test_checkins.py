@@ -133,3 +133,90 @@ def test_checkin_history_preserves_account_time_and_keys_survive_app_secret_rota
     details = client.post("/api/checkin-reporter/connection").get_json()
     restarted = create_app({**client.application.config, "SECRET_KEY": "new-secret"}).test_client()
     assert restarted.get(urlparse(details["catalog_url"]).path).status_code == 200
+
+
+def test_nfc_checkin_rule_mutual_exclusion_uid_binding_and_tap_flow(checkin_client):
+    from app.db import connect, create_user
+    from werkzeug.security import generate_password_hash
+
+    client, clock = checkin_client
+    # 1. Location and NFC are strictly mutually exclusive
+    conflict = client.post("/api/checkins", json={
+        "name": "互斥校验",
+        "latitude": 30.0,
+        "longitude": 120.0,
+        "nfc_enabled": True,
+    })
+    assert conflict.status_code == 400
+    assert conflict.get_json()["error"] == "checkin_location_and_nfc_mutually_exclusive"
+
+    # 2. Create an NFC-enabled rule with a time window (08:00–09:30 Asia/Shanghai)
+    rule_id = create(client, name="图书馆开盘", time_start="08:00", time_end="09:30", nfc_enabled=True)
+    # Manual and external reporter triggers must be rejected when NFC is enabled
+    assert client.post("/api/checkins/frame", json={"checkin_item_id": rule_id}).status_code == 409
+    assert client.post("/api/checkins/frame", json={"checkin_item_id": rule_id}).get_json()["error"] == "checkin_nfc_required"
+    conn_details = client.post("/api/checkin-reporter/connection").get_json()
+    ext_frame = urlparse(conn_details["report_url"]).path
+    assert client.post(ext_frame, json={"source": "ext", "state": "checkin", "checkin_item_id": rule_id}).status_code == 409
+
+    # 3. Issue NFC tag and bind hardware UID
+    issued = client.post(f"/api/checkins/{rule_id}/nfc-tags", json={"label": "图书馆三楼桌角"})
+    assert issued.status_code == 201, issued.get_json()
+    tag = issued.get_json()
+    assert tag["uri"] == f"mutsumi://nfc/{tag['token']}"
+    bound = client.patch(f"/api/checkins/nfc-tags/{tag['id']}", json={"tag_uid": "04:a1:b2:c3:d4:e5:f6"})
+    assert bound.status_code == 200
+    assert bound.get_json()["tag"]["tag_uid"] == "04A1B2C3D4E5F6"
+
+    # Catalog lists bound tag metadata without exposing raw token
+    catalog_item = client.get("/api/checkins").get_json()["checkin_items"][0]
+    assert catalog_item["nfc_enabled"] is True
+    assert len(catalog_item["nfc_tags"]) == 1
+    assert "token" not in catalog_item["nfc_tags"][0]
+    assert catalog_item["nfc_tags"][0]["tag_uid"] == "04A1B2C3D4E5F6"
+
+    # 4. Wrong UID rejected with rich metadata for Atomic Island
+    wrong_uid = client.post("/api/checkins/nfc/tap", json={"token": tag["token"], "tag_uid": "DEADBEEF"})
+    assert wrong_uid.status_code == 409
+    assert wrong_uid.get_json()["error"] == "nfc_tag_uid_mismatch"
+    assert wrong_uid.get_json()["rule_name"] == "图书馆开盘"
+
+    # 5. Outside time window (07:30 Asia/Shanghai = 23:30 UTC prev day) rejected with time_window
+    clock["now"] = datetime(2026, 10, 12, 23, 30, tzinfo=timezone.utc)
+    outside = client.post("/api/checkins/nfc/tap", json={"token": tag["token"], "tag_uid": "04A1B2C3D4E5F6"})
+    assert outside.status_code == 409
+    assert outside.get_json()["error"] == "checkin_outside_time_window"
+    assert outside.get_json()["time_window"] == "08:00–09:30"
+
+    # 6. Inside time window (09:00 Asia/Shanghai = 01:00 UTC) succeeds & records source="nfc"
+    clock["now"] = datetime(2026, 10, 13, 1, 0, tzinfo=timezone.utc)
+    ok = client.post("/api/checkins/nfc/tap", json={"token": tag["token"], "tag_uid": "04A1B2C3D4E5F6"})
+    assert ok.status_code == 200, ok.get_json()
+    ok_data = ok.get_json()
+    assert ok_data["ok"] is True and ok_data["changed"] is True
+    assert ok_data["rule_name"] == "图书馆开盘" and ok_data["local_time"] == "09:00"
+    # Second tap same day is idempotent
+    repeat = client.post("/api/checkins/nfc/tap", json={"token": tag["token"], "tag_uid": "04A1B2C3D4E5F6"}).get_json()
+    assert repeat["ok"] is True and repeat["changed"] is False
+    # History records source="nfc"
+    history = client.get("/api/checkins/history?date=2026-10-13").get_json()["records"]
+    assert history[0]["source"] == "nfc" and history[0]["name"] == "图书馆开盘"
+
+    # 7. Overwriting same physical sticker on a second rule auto-revokes old tag
+    rule2 = create(client, name="床头起床", nfc_enabled=True)
+    tag2 = client.post(f"/api/checkins/{rule2}/nfc-tags", json={"label": "床头贴纸"}).get_json()
+    assert client.patch(f"/api/checkins/nfc-tags/{tag2['id']}", json={"tag_uid": "04A1B2C3D4E5F6"}).status_code == 200
+    assert client.post("/api/checkins/nfc/tap", json={"token": tag["token"], "tag_uid": "04A1B2C3D4E5F6"}).status_code == 404
+    assert client.post("/api/checkins/nfc/tap", json={"token": tag2["token"], "tag_uid": "04A1B2C3D4E5F6"}).status_code == 200
+
+    # 8. Cross-account isolation & explicit revocation
+    conn = connect(client.application.config["DATABASE"])
+    create_user(conn, "other_nfc", "other_nfc@example.invalid", generate_password_hash("other-pass"), clock["now"].isoformat())
+    conn.commit(); conn.close()
+    other = client.application.test_client()
+    other.post("/login", data={"identifier": "other_nfc", "password": "other-pass"})
+    assert other.post("/api/checkins/nfc/tap", json={"token": tag2["token"], "tag_uid": "04A1B2C3D4E5F6"}).status_code == 404
+    assert other.delete(f"/api/checkins/nfc-tags/{tag2['id']}").status_code == 404
+
+    assert client.delete(f"/api/checkins/nfc-tags/{tag2['id']}").status_code == 200
+    assert client.post("/api/checkins/nfc/tap", json={"token": tag2["token"], "tag_uid": "04A1B2C3D4E5F6"}).status_code == 404

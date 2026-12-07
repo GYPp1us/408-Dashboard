@@ -9,7 +9,7 @@
   let hooks={},items=[],count=4,slots=null,tab='quick',launchMode='quick',launchTime=60,signature='';
   let rules=[],catalogDay='',loading=false,catalogStamp='',reloadAgain=false;
   const feedback=new Map();let feedbackContext='';
-  const errorText={checkin_outside_time_window:'现在不在打卡时间段内。',checkin_location_required:'需要本次定位才能验证地点。',checkin_location_accuracy_required:'请重新定位以获取位置精度。',checkin_location_too_inaccurate:'定位精度不足，请重新定位或调整地点半径。',checkin_outside_location:'当前位置不在设定地点范围内。',invalid_checkin_time_window:'请设置有效的时间段，支持跨午夜。',invalid_checkin_location:'请输入有效的经纬度。',invalid_checkin_radius:'半径需要 50～10000 米。',invalid_checkin_name:'名称需要 1～40 个字。',authentication_required:'请先登录。'};
+  const errorText={checkin_outside_time_window:'现在不在打卡时间段内。',checkin_location_required:'需要本次定位才能验证地点。',checkin_location_accuracy_required:'请重新定位以获取位置精度。',checkin_location_too_inaccurate:'定位精度不足，请重新定位或调整地点半径。',checkin_outside_location:'当前位置不在设定地点范围内。',checkin_location_and_nfc_mutually_exclusive:'地理位置与 NFC 实体卡互斥，请二选一。',checkin_nfc_required:'该打卡已启用 NFC 实体卡验证，请将手机贴近已绑定卡片。',checkin_nfc_not_enabled:'请先启用并保存 NFC 实体卡验证。',nfc_tag_not_found:'找不到该 NFC 卡片记录。',nfc_tag_uid_mismatch:'卡片硬件 UID 不匹配。',too_many_nfc_tags:'单条规则最多绑定 10 张 NFC 卡片。',invalid_nfc_label:'卡片备注最多 40 字。',invalid_nfc_uid:'卡片 UID 格式不正确。',invalid_checkin_time_window:'请设置有效的时间段，支持跨午夜。',invalid_checkin_location:'请输入有效的经纬度。',invalid_checkin_radius:'半径需要 50～10000 米。',invalid_checkin_name:'名称需要 1～40 个字。',authentication_required:'请先登录。'};
   async function api(url,options={}) { const r=await fetch(url,{...options,headers:{'Content-Type':'application/json',...options.headers}}),data=await r.json();if(!r.ok)throw new Error(errorText[data.error]||'操作失败，请检查输入后重试。');return data; }
   const message = text => {const node=$('#entry-status');if(node)node.textContent=text;};
   function save(){try{localStorage.setItem(storage(),JSON.stringify(slots));}catch(_){}}
@@ -73,18 +73,26 @@
   function locationOnce(){if(!navigator.geolocation)return Promise.reject(new Error('当前环境无法定位。'));return new Promise((resolve,reject)=>navigator.geolocation.getCurrentPosition(p=>resolve({latitude:p.coords.latitude,longitude:p.coords.longitude,accuracy:p.coords.accuracy}),e=>reject(new Error(e.code===1?'需要允许本次定位才能验证地点。':'暂时无法定位，请稍后重试。')),{enableHighAccuracy:true,timeout:15000,maximumAge:0}));}
   async function loadRules(force=false){if(!own())return;if(loading){if(force)reloadAgain=true;return;}if(!force&&catalogDay===String(hooks.data?.()?.now||'').slice(0,10))return;loading=true;try{const result=await api('/api/checkins');rules=result.checkin_items;catalogDay=result.date;renderRules();}catch(e){message(e.message);}finally{loading=false;if(reloadAgain){reloadAgain=false;loadRules(true);}}}
   function ruleStatus(rule){const status=feedback.get(rule.id);return rule.completed_at?{state:'success',text:status?.state==='success'?status.text:'今天已完成'}:status||{state:'idle',text:''};}
-  function conditionText(rule){return `${rule.time_start?`${rule.time_start}–${rule.time_end}`:'任意时间'}${rule.latitude!==null?' · '+(rule.place_label||'指定地点')+' '+rule.radius_meters+'m':''}`;}
+  function conditionText(rule){
+    const base=rule.time_start?`${rule.time_start}–${rule.time_end}`:'任意时间';
+    if(rule.nfc_enabled){
+      const count=(rule.nfc_tags||[]).length;
+      return `${base} · ${count?`NFC 卡片 (${count} 张)`:'NFC 卡片（待写卡）'}`;
+    }
+    return `${base}${rule.latitude!==null?' · '+(rule.place_label||'指定地点')+' '+rule.radius_meters+'m':''}`;
+  }
   function paintRule(track,rule){
-    const status=ruleStatus(rule),busy=status.state==='pending',done=status.state==='success';
+    const status=ruleStatus(rule),busy=status.state==='pending',done=status.state==='success',nfcOnly=Boolean(rule.nfc_enabled)&&!done;
     const text=status.text||conditionText(rule),thumb=track.querySelector('.drag-thumb');
-    track.dataset.feedback=status.state;track.setAttribute('aria-busy',String(busy));track.setAttribute('aria-disabled',String(busy||done));
+    track.classList.toggle('is-nfc-locked',nfcOnly);
+    track.dataset.feedback=status.state;track.setAttribute('aria-busy',String(busy));track.setAttribute('aria-disabled',String(busy||done||nfcOnly));
     track.title=`${rule.name} · ${text}`;track.setAttribute('aria-label',track.title);
-    track.querySelector('.drag-label').innerHTML=`<b>${esc(rule.name)}${done?' · 已打卡':status.state==='failure'?' · 未完成':''}</b><small>${esc(text)}</small>`;
-    thumb.innerHTML=done?window.StatusIcons.completion():busy?'…':status.state==='failure'?'!':'→';thumb.tabIndex=done?-1:0;
-    thumb.setAttribute('aria-label',done?`${rule.name}已完成`:`滑动打卡 ${rule.name}`);
+    track.querySelector('.drag-label').innerHTML=`<b>${esc(rule.name)}${done?' · 已打卡':status.state==='failure'?' · 未完成':nfcOnly?' · 贴卡打卡':''}</b><small>${esc(text)}</small>`;
+    thumb.innerHTML=done?window.StatusIcons.completion():busy?'…':status.state==='failure'?'!':nfcOnly?'NFC':'→';thumb.tabIndex=done||nfcOnly?-1:0;
+    thumb.setAttribute('aria-label',done?`${rule.name}已完成`:nfcOnly?`${rule.name}需刷 NFC 卡片打卡`:`滑动打卡 ${rule.name}`);
   }
   async function submitRule(id){
-    const rule=rules.find(r=>r.id===id);if(!rule||rule.completed_at||feedback.get(id)?.state==='pending')return;
+    const rule=rules.find(r=>r.id===id);if(!rule||rule.completed_at||rule.nfc_enabled||feedback.get(id)?.state==='pending')return;
     const context=feedbackContext;feedback.set(id,{state:'pending',text:rule.latitude!==null?'正在定位…':'正在验证…'});
     const paint=()=>{const track=$(`#checkin-list [data-checkin="${id}"]`);if(track&&feedbackContext===context)paintRule(track,rule);};paint();
     try{
@@ -101,7 +109,13 @@
     host.querySelectorAll('[data-checkin]').forEach(track=>{
       const rule=rules.find(r=>r.id===Number(track.dataset.checkin));paintRule(track,rule);
       const id=rule.id;
-      hooks.slider?.(track,()=>!rules.find(r=>r.id===id)?.completed_at&&feedback.get(id)?.state!=='pending',()=>submitRule(id),max=>rules.find(r=>r.id===id)?.completed_at?max:0);
+      track.onclick=()=>{
+        const latest=rules.find(r=>r.id===id);
+        if(!latest||latest.completed_at||!latest.nfc_enabled)return;
+        if(!(latest.nfc_tags||[]).length)editRule(latest,'请先写入一张 NFC 实体卡。');
+        else message(`「${latest.name}」需贴近已绑定的 NFC 卡片打卡，贴卡后将通过原子岛确认。`);
+      };
+      hooks.slider?.(track,()=>{const latest=rules.find(r=>r.id===id);return Boolean(latest)&&!latest.completed_at&&!latest.nfc_enabled&&feedback.get(id)?.state!=='pending';},()=>submitRule(id),max=>rules.find(r=>r.id===id)?.completed_at?max:0);
     });
   }
   function renderRules(){
@@ -110,17 +124,134 @@
     if(context!==feedbackContext){feedback.clear();feedbackContext=context;}
     const sig=JSON.stringify(rules.map(({completed_at,...rule})=>rule));if(host.dataset.signature===sig){bindRules(host);return;}host.dataset.signature=sig;
     host.querySelectorAll('.checkin-launch').forEach(track=>hooks.dispose?.(track));
-    host.innerHTML=rules.length?rules.map(rule=>`<div class="checkin-row"><div class="drag-launch checkin-launch" data-checkin="${rule.id}" role="group" aria-live="polite"><div class="drag-fill"></div><span class="drag-label"></span><span class="drag-thumb" role="button" tabindex="0">→</span></div><button type="button" class="ui-button ui-button--quiet" data-edit-checkin="${rule.id}">编辑</button></div>`).join(''):'<p class="entry-status">每天每项一次；时间段和地点条件可分别启用。</p>';
+    host.innerHTML=rules.length?rules.map(rule=>`<div class="checkin-row"><div class="drag-launch checkin-launch" data-checkin="${rule.id}" role="group" aria-live="polite"><div class="drag-fill"></div><span class="drag-label"></span><span class="drag-thumb" role="button" tabindex="0">→</span></div><button type="button" class="ui-button ui-button--quiet" data-edit-checkin="${rule.id}">编辑</button></div>`).join(''):'<p class="entry-status">每天每项一次；可按需启用时间段、地理位置或 NFC 实体卡验证。</p>';
     bindRules(host);
     host.querySelectorAll('[data-edit-checkin]').forEach(button=>button.onclick=()=>editRule(rules.find(r=>r.id===Number(button.dataset.editCheckin))));
   }
-  function editRule(rule={}){
-    let dialog=$('#checkin-edit-dialog');if(!dialog){dialog=document.createElement('dialog');dialog.id='checkin-edit-dialog';dialog.className='entry-dialog native-glass-card';document.body.append(dialog);}
-    dialog.innerHTML=`<form class="entry-form"><div class="entry-dialog-head"><h2>${rule.id?'编辑':'新增'}打卡</h2><button type="button" class="ui-button ui-button--quiet" id="close-checkin-edit">关闭</button></div><label>名称<input name="name" required maxlength="40" value="${esc(rule.name||'')}"></label><label class="entry-condition"><input id="checkin-use-time" type="checkbox" ${rule.time_start?'checked':''}> 限定时间段</label><div id="checkin-time-fields" class="entry-field-pair"><label>开始<input name="time_start" type="time" value="${rule.time_start||'08:00'}"></label><label>结束<input name="time_end" type="time" value="${rule.time_end||'10:00'}"></label></div><label class="entry-condition"><input id="checkin-use-location" type="checkbox" ${rule.latitude!=null?'checked':''}> 限定地点</label><div id="checkin-location-fields"><label>地点名称<input name="place_label" maxlength="60" value="${esc(rule.place_label||'')}"></label><div class="entry-field-pair"><label>纬度<input name="latitude" type="number" step="any" min="-90" max="90" value="${rule.latitude??''}"></label><label>经度<input name="longitude" type="number" step="any" min="-180" max="180" value="${rule.longitude??''}"></label></div><label>半径（米）<input name="radius_meters" type="number" min="50" max="10000" value="${rule.radius_meters||200}"></label><button type="button" class="ui-button ui-button--secondary" id="checkin-current-location">使用当前位置</button></div><p id="checkin-edit-status" class="entry-status" role="status"></p><div class="detail-actions"><button type="submit" class="ui-button ui-button--primary">保存打卡</button>${rule.id?'<button type="button" class="ui-button ui-button--secondary" id="archive-checkin">移出打卡</button>':''}</div></form>`;
-    const update=()=>{dialog.querySelector('#checkin-time-fields').hidden=!dialog.querySelector('#checkin-use-time').checked;dialog.querySelector('#checkin-location-fields').hidden=!dialog.querySelector('#checkin-use-location').checked;const place=dialog.querySelector('#checkin-use-location').checked;for(const name of ['latitude','longitude'])dialog.querySelector(`[name=${name}]`).required=place;};dialog.querySelector('#checkin-use-time').onchange=update;dialog.querySelector('#checkin-use-location').onchange=update;update();dialog.querySelector('#close-checkin-edit').onclick=()=>dialog.close();
+  let pendingNfcWrite=null;
+  function abortPendingNfcWrite(silent=false){
+    const pending=pendingNfcWrite;
+    if(!pending)return;
+    pendingNfcWrite=null;
+    try{window.MutsumiAndroid?.cancelNfcWrite?.();}catch(_){}
+    fetch(`/api/checkins/nfc-tags/${pending.tagId}`,{method:'DELETE',headers:{'Content-Type':'application/json'}}).catch(()=>{});
+    if(!silent)pending.onSettled?.('已取消写入 NFC 卡片。');
+  }
+  window.MutsumiNfc={
+    async onWriteResult(raw){
+      const pending=pendingNfcWrite;
+      pendingNfcWrite=null;
+      let data=raw;
+      if(typeof raw==='string'){try{data=JSON.parse(raw);}catch(_){data={ok:false,error:'写入结果解析失败'};}}
+      if(!pending)return;
+      if(data?.ok){
+        try{
+          if(data.uid)await api(`/api/checkins/nfc-tags/${pending.tagId}`,{method:'PATCH',body:JSON.stringify({tag_uid:data.uid})});
+          await loadRules(true);
+          const refreshed=rules.find(r=>r.id===pending.ruleId);
+          pending.onSuccess?.(refreshed,data.uid||'');
+        }catch(error){
+          fetch(`/api/checkins/nfc-tags/${pending.tagId}`,{method:'DELETE',headers:{'Content-Type':'application/json'}}).catch(()=>{});
+          pending.onSettled?.(error.message||'卡片绑定失败，请重试。');
+        }
+      }else{
+        fetch(`/api/checkins/nfc-tags/${pending.tagId}`,{method:'DELETE',headers:{'Content-Type':'application/json'}}).catch(()=>{});
+        pending.onSettled?.(data?.cancelled?'已取消写入 NFC 卡片。':(data?.error||'写入失败，请将贴纸贴稳手机背面后重试。'));
+      }
+    },
+  };
+  function nfcUidShort(uid){return uid?`UID ${uid.length>8?'····'+uid.slice(-8):uid}`:'未锁定 UID';}
+  function editRule(rule={},initialNote=''){
+    let dialog=$('#checkin-edit-dialog');if(!dialog){dialog=document.createElement('dialog');dialog.id='checkin-edit-dialog';dialog.className='entry-dialog native-glass-card';document.body.append(dialog);dialog.addEventListener('close',()=>abortPendingNfcWrite(true));}
+    abortPendingNfcWrite(true);
+    const mode=rule.nfc_enabled?'nfc':rule.latitude!=null?'location':'none';
+    const tags=Array.isArray(rule.nfc_tags)?rule.nfc_tags:[];
+    const nativeNfc=window.MutsumiAndroid?.getNfcStatus?.()||'web';
+    const tagRows=tags.map((tag,idx)=>`<div class="checkin-nfc-tag"><div><strong>${esc(tag.label||`NFC 卡片 #${idx+1}`)}</strong><small>${esc(nfcUidShort(tag.tag_uid))}</small></div><button type="button" class="ui-button ui-button--quiet ui-button--sm" data-revoke-nfc-tag="${tag.id}">吊销</button></div>`).join('');
+    let writerHtml='';
+    if(!rule.id||!rule.nfc_enabled){
+      writerHtml='<p class="checkin-nfc-hint">保存规则并启用 NFC 实体卡后，即可在此写入空白 NFC 贴纸（支持 NTAG213/215/216）。</p>';
+    }else if(nativeNfc==='ready'){
+      writerHtml=`<div class="checkin-nfc-writer" id="checkin-nfc-writer-idle"><input id="checkin-nfc-label" type="text" maxlength="40" placeholder="卡片备注（如：图书馆桌角 / 床头）"><button type="button" class="ui-button ui-button--primary ui-button--sm" id="checkin-write-nfc">写入 NFC 卡片</button></div><div class="checkin-nfc-waiting" id="checkin-nfc-waiting" hidden><span>请将 NFC 贴纸贴近手机背面…</span><button type="button" class="ui-button ui-button--quiet ui-button--sm" id="checkin-cancel-nfc">取消</button></div>`;
+    }else if(nativeNfc==='disabled'){
+      writerHtml='<p class="checkin-nfc-hint">手机 NFC 尚未开启，开启后即可写入实体卡片。</p><button type="button" class="ui-button ui-button--secondary ui-button--sm" id="checkin-open-nfc-settings">打开系统 NFC 设置</button>';
+    }else if(nativeNfc==='unsupported'){
+      writerHtml='<p class="checkin-nfc-hint">当前设备不支持 NFC 硬件，但可在此管理或吊销已绑定卡片。</p>';
+    }else{
+      writerHtml='<p class="checkin-nfc-hint">请在 Android 客户端（Mutsumi Focus）中写入 NFC 实体卡；网页端可随时管理或吊销已绑卡片。</p>';
+    }
+    dialog.innerHTML=`<form class="entry-form"><div class="entry-dialog-head"><h2>${rule.id?'编辑':'新增'}打卡</h2><button type="button" class="ui-button ui-button--quiet" id="close-checkin-edit">关闭</button></div><label>名称<input name="name" required maxlength="40" value="${esc(rule.name||'')}"></label><label class="entry-condition"><input id="checkin-use-time" type="checkbox" ${rule.time_start?'checked':''}> 限定时间段</label><div id="checkin-time-fields" class="entry-field-pair"><label>开始<input name="time_start" type="time" value="${rule.time_start||'08:00'}"></label><label>结束<input name="time_end" type="time" value="${rule.time_end||'10:00'}"></label></div><div class="entry-verify-group"><span>验证方式（地理位置与 NFC 互斥）</span><div class="entry-verify-tabs" role="radiogroup" aria-label="打卡验证方式"><label class="entry-verify-option"><input type="radio" name="verify_mode" value="none" ${mode==='none'?'checked':''}>不限方式</label><label class="entry-verify-option"><input type="radio" name="verify_mode" value="location" ${mode==='location'?'checked':''}>地理位置</label><label class="entry-verify-option"><input type="radio" name="verify_mode" value="nfc" ${mode==='nfc'?'checked':''}>NFC 实体卡</label></div></div><div id="checkin-location-fields"><label>地点名称<input name="place_label" maxlength="60" value="${esc(rule.place_label||'')}"></label><div class="entry-field-pair"><label>纬度<input name="latitude" type="number" step="any" min="-90" max="90" value="${rule.latitude??''}"></label><label>经度<input name="longitude" type="number" step="any" min="-180" max="180" value="${rule.longitude??''}"></label></div><label>半径（米）<input name="radius_meters" type="number" min="50" max="10000" value="${rule.radius_meters||200}"></label><button type="button" class="ui-button ui-button--secondary" id="checkin-current-location">使用当前位置</button></div><div id="checkin-nfc-fields" class="checkin-nfc-box"><p class="checkin-nfc-hint">启用后禁止手动点击打卡，贴近已绑定的 NFC 贴纸即可纯原子岛确认打卡，不进入应用。</p>${tags.length?`<div class="checkin-nfc-list">${tagRows}</div>`:''}${writerHtml}</div><p id="checkin-edit-status" class="entry-status" role="status">${esc(initialNote)}</p><div class="detail-actions"><button type="submit" class="ui-button ui-button--primary">保存打卡</button>${rule.id?'<button type="button" class="ui-button ui-button--secondary" id="archive-checkin">移出打卡</button>':''}</div></form>`;
+    const currentMode=()=>dialog.querySelector('input[name=verify_mode]:checked')?.value||'none';
+    const update=()=>{
+      const m=currentMode();
+      dialog.querySelector('#checkin-time-fields').hidden=!dialog.querySelector('#checkin-use-time').checked;
+      dialog.querySelector('#checkin-location-fields').hidden=m!=='location';
+      dialog.querySelector('#checkin-nfc-fields').hidden=m!=='nfc';
+      for(const name of ['latitude','longitude'])dialog.querySelector(`[name=${name}]`).required=m==='location';
+    };
+    dialog.querySelector('#checkin-use-time').onchange=update;
+    dialog.querySelectorAll('input[name=verify_mode]').forEach(r=>r.onchange=update);
+    update();
+    dialog.querySelector('#close-checkin-edit').onclick=()=>dialog.close();
     dialog.querySelector('#checkin-current-location').onclick=async()=>{try{const p=await locationOnce();dialog.querySelector('[name=latitude]').value=p.latitude;dialog.querySelector('[name=longitude]').value=p.longitude;dialog.querySelector('#checkin-edit-status').textContent=`定位精度约 ${Math.round(p.accuracy)} 米。`;}catch(e){dialog.querySelector('#checkin-edit-status').textContent=e.message;}};
-    dialog.querySelector('form').onsubmit=async e=>{e.preventDefault();const values=new FormData(e.currentTarget),time=dialog.querySelector('#checkin-use-time').checked,place=dialog.querySelector('#checkin-use-location').checked,body={name:values.get('name'),time_start:time?values.get('time_start'):null,time_end:time?values.get('time_end'):null,place_label:place?values.get('place_label'):'',latitude:place&&values.get('latitude')!==''?Number(values.get('latitude')):null,longitude:place&&values.get('longitude')!==''?Number(values.get('longitude')):null,radius_meters:Number(values.get('radius_meters'))};const submit=e.currentTarget.querySelector('[type=submit]');submit.disabled=true;try{await api(rule.id?`/api/checkins/${rule.id}`:'/api/checkins',{method:rule.id?'PUT':'POST',body:JSON.stringify(body)});dialog.close();await loadRules(true);await hooks.refresh?.();}catch(error){dialog.querySelector('#checkin-edit-status').textContent=error.message;submit.disabled=false;}};
-    dialog.querySelector('#archive-checkin')?.addEventListener('click',async()=>{try{await api(`/api/checkins/${rule.id}`,{method:'DELETE'});dialog.close();await loadRules(true);await hooks.refresh?.();}catch(e){dialog.querySelector('#checkin-edit-status').textContent=e.message;}});dialog.showModal();
+    dialog.querySelector('#checkin-open-nfc-settings')?.addEventListener('click',()=>window.MutsumiAndroid?.openNfcSettings?.());
+    dialog.querySelectorAll('[data-revoke-nfc-tag]').forEach(btn=>btn.addEventListener('click',async()=>{
+      btn.disabled=true;
+      try{
+        await api(`/api/checkins/nfc-tags/${btn.dataset.revokeNfcTag}`,{method:'DELETE'});
+        await loadRules(true);
+        const refreshed=rules.find(r=>r.id===rule.id);
+        if(refreshed)editRule(refreshed,'已吊销该 NFC 卡片。');
+      }catch(e){dialog.querySelector('#checkin-edit-status').textContent=e.message;btn.disabled=false;}
+    }));
+    dialog.querySelector('#checkin-write-nfc')?.addEventListener('click',async()=>{
+      if(pendingNfcWrite)return;
+      const status=dialog.querySelector('#checkin-edit-status');
+      const idle=dialog.querySelector('#checkin-nfc-writer-idle');
+      const waiting=dialog.querySelector('#checkin-nfc-waiting');
+      const label=dialog.querySelector('#checkin-nfc-label')?.value.trim()||'';
+      status.textContent='正在准备写卡令牌…';
+      try{
+        const issued=await api(`/api/checkins/${rule.id}/nfc-tags`,{method:'POST',body:JSON.stringify({label})});
+        pendingNfcWrite={
+          tagId:issued.id,
+          ruleId:rule.id,
+          onSuccess(refreshed,uid){
+            if(refreshed)editRule(refreshed,`写入成功！已绑定实体卡（${nfcUidShort(uid)}），贴卡即可原子岛打卡。`);
+          },
+          onSettled(text){
+            if(idle)idle.hidden=false;
+            if(waiting)waiting.hidden=true;
+            if(status)status.textContent=text;
+          },
+        };
+        if(idle)idle.hidden=true;
+        if(waiting)waiting.hidden=false;
+        status.textContent='请将空白 NFC 贴纸贴近手机背面，保持 1 秒不要移动…';
+        window.MutsumiAndroid?.startNfcWrite?.(issued.id,issued.uri,rule.name||'',label);
+      }catch(e){status.textContent=e.message;}
+    });
+    dialog.querySelector('#checkin-cancel-nfc')?.addEventListener('click',()=>abortPendingNfcWrite(false));
+    dialog.querySelector('form').onsubmit=async e=>{
+      e.preventDefault();
+      const values=new FormData(e.currentTarget),time=dialog.querySelector('#checkin-use-time').checked,m=currentMode(),place=m==='location',nfc=m==='nfc';
+      const body={name:values.get('name'),time_start:time?values.get('time_start'):null,time_end:time?values.get('time_end'):null,place_label:place?values.get('place_label'):'',latitude:place&&values.get('latitude')!==''?Number(values.get('latitude')):null,longitude:place&&values.get('longitude')!==''?Number(values.get('longitude')):null,radius_meters:Number(values.get('radius_meters')),nfc_enabled:nfc};
+      const submit=e.currentTarget.querySelector('[type=submit]');submit.disabled=true;
+      try{
+        const saved=await api(rule.id?`/api/checkins/${rule.id}`:'/api/checkins',{method:rule.id?'PUT':'POST',body:JSON.stringify(body)});
+        const savedId=rule.id||saved.id;
+        await loadRules(true);
+        await hooks.refresh?.();
+        const refreshed=rules.find(r=>r.id===savedId);
+        if(nfc&&refreshed&&!(refreshed.nfc_tags||[]).length){
+          editRule(refreshed,'规则已保存，现在可以写入 NFC 卡片啦。');
+        }else{
+          dialog.close();
+        }
+      }catch(error){dialog.querySelector('#checkin-edit-status').textContent=error.message;submit.disabled=false;}
+    };
+    dialog.querySelector('#archive-checkin')?.addEventListener('click',async()=>{try{await api(`/api/checkins/${rule.id}`,{method:'DELETE'});dialog.close();await loadRules(true);await hooks.refresh?.();}catch(e){dialog.querySelector('#checkin-edit-status').textContent=e.message;}});
+    if(!dialog.open)dialog.showModal();
   }
   window.FocusEntry={render(modes,options){items=modes;hooks=options;count=options.count;prepareSlots(options.quickIds||[]);ensure();details();paint();},
     remember,

@@ -14,6 +14,22 @@
 .entry-form :is(input,select) { width:100%;min-height:34px;min-width:0;border:1px solid var(--line);border-radius:7px;padding:5px 8px;background:color-mix(in srgb,var(--surface) 50%,transparent);color:var(--ink);font:inherit;font-size:12px; }
 .entry-condition { display:flex;align-items:center;gap:8px;font-size:12px; }.entry-condition input { width:16px;min-height:0; }
 .entry-field-pair { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px; }
+.entry-verify-group { display:grid;gap:6px;font-size:12px; }
+.entry-verify-group > span { color:var(--muted);font-size:11px; }
+.entry-verify-tabs { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px; }
+.entry-verify-option { position:relative;display:flex;align-items:center;justify-content:center;min-height:34px;padding:4px 6px;border:1px solid var(--line);border-radius:7px;background:color-mix(in srgb,var(--surface) 50%,transparent);color:var(--muted);font-size:12px;font-weight:600;cursor:pointer;text-align:center; }
+.entry-verify-option input { position:absolute;opacity:0;pointer-events:none;width:1px;height:1px;min-height:0; }
+.entry-verify-option:has(input:checked) { border-color:var(--accent-border);background:color-mix(in srgb,var(--accent-soft) 80%,transparent);color:var(--accent-deep); }
+.checkin-nfc-box { display:grid;gap:10px;padding:12px;border:1px solid var(--accent-border);border-radius:8px;background:color-mix(in srgb,var(--accent-soft) 45%,transparent); }
+.checkin-nfc-hint { margin:0;color:var(--muted);font-size:11px;line-height:1.5; }
+.checkin-nfc-list { display:grid;gap:6px; }
+.checkin-nfc-tag { display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:var(--surface); }
+.checkin-nfc-tag > div { min-width:0;display:grid;gap:2px; }
+.checkin-nfc-tag strong { font-size:12px;font-weight:600;overflow-wrap:anywhere; }
+.checkin-nfc-tag small { color:var(--muted);font-size:10px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace; }
+.checkin-nfc-writer { display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center; }
+.checkin-nfc-waiting { display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;border:1px dashed var(--accent);border-radius:7px;background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--accent-deep);font-size:12px;font-weight:600; }
+.checkin-launch.is-nfc-locked .drag-thumb { font-size:10px;font-weight:700;letter-spacing:-.3px;background:var(--accent-soft);color:var(--accent-deep); }
 .entry-dialog { border:1px solid var(--line);border-radius:8px;padding:18px;width:min(460px,calc(100% - 32px));max-height:85dvh;overflow:auto;color:var(--ink);background:color-mix(in srgb,var(--surface) 65%,transparent);backdrop-filter:blur(10px); }
 .entry-dialog::backdrop { background:#18202b60;backdrop-filter:blur(6px); }
 .entry-dialog-head { display:flex;align-items:center;justify-content:space-between;gap:12px; }.entry-dialog-head h2 { margin:0;font-size:18px; }

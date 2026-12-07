@@ -11,6 +11,12 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.NFC" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <uses-feature
+        android:name="android.hardware.nfc"
+        android:required="false" />
 
     <application
         android:allowBackup="false"
@@ -37,6 +43,22 @@
             android:name=".PermissionSetupActivity"
             android:exported="false"
             android:theme="@style/Theme.MutsumiFocus.Setup" />
+        <activity
+            android:name=".NfcCheckinActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:noHistory="true"
+            android:taskAffinity="${applicationId}.nfc"
+            android:theme="@style/Theme.MutsumiFocus.NfcTrampoline">
+            <intent-filter>
+                <action android:name="android.nfc.action.NDEF_DISCOVERED" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data
+                    android:host="nfc"
+                    android:scheme="mutsumi" />
+            </intent-filter>
+        </activity>
         <activity
             android:name=".MainActivity"
             android:windowSoftInputMode="adjustResize"

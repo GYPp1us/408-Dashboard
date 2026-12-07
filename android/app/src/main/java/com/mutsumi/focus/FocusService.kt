@@ -5,11 +5,15 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.util.Log
 import android.view.MotionEvent
 import com.mutsumi.focus.atomic.VivoAtomicPayload
@@ -39,6 +43,8 @@ class FocusService : Service() {
     @Volatile private var message = ""
         set(value) { field = value; messageSince = System.currentTimeMillis() }
     @Volatile private var retryAction = ""
+    @Volatile private var nfcBanner: NfcCheckinBanner? = null
+    private var nfcSequence = 0L
 
     private val tick = object : Runnable {
         override fun run() {
@@ -69,12 +75,25 @@ class FocusService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         pendingStarts.remove(intent?.getLongExtra(EXTRA_START_REQUEST, 0))
+        val action = intent?.action.orEmpty()
+        if (action == ACTION_NFC_CHECKIN) {
+            val token = intent?.getStringExtra(EXTRA_NFC_TOKEN).orEmpty()
+            val uid = intent?.getStringExtra(EXTRA_NFC_UID).orEmpty()
+            if (token.isNotBlank()) {
+                val id = ++nfcSequence
+                nfcBanner = NfcCheckinBanner.loading(id, System.currentTimeMillis())
+                if (!publish(store.read())) return START_NOT_STICKY
+                executeNfcCheckin(id, token, uid)
+                return START_STICKY
+            }
+        }
         // Discharge every accepted foreground start before any idle teardown.
         if (!publish(store.read())) return START_NOT_STICKY
-        val action = intent?.action.orEmpty()
-        if (action !in setOf(ACTION_SYNC, ACTION_CHECK, "") && matches(intent)) handleAction(action)
+        if (action !in setOf(ACTION_SYNC, ACTION_CHECK, ACTION_NFC_CHECKIN, "") && matches(intent)) handleAction(action)
         else applyState()
-        return if (store.read().mode == FocusMode.IDLE && !store.islandContext().enabled(System.currentTimeMillis())) START_NOT_STICKY else START_STICKY
+        val now = System.currentTimeMillis()
+        val keepAlive = store.read().mode != FocusMode.IDLE || store.islandContext().enabled(now) || nfcBanner?.isActive(now) == true
+        return if (keepAlive) START_STICKY else START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -121,6 +140,66 @@ class FocusService : Service() {
         applyState()
     }
 
+    private fun handleNfcIntent(intent: Intent) {
+        val token = intent.getStringExtra(EXTRA_NFC_TOKEN).orEmpty()
+        val uid = intent.getStringExtra(EXTRA_NFC_UID).orEmpty()
+        if (token.isBlank()) return
+        val id = ++nfcSequence
+        nfcBanner = NfcCheckinBanner.loading(id, System.currentTimeMillis())
+        applyState()
+        executeNfcCheckin(id, token, uid)
+    }
+
+    private fun executeNfcCheckin(bannerId: Long, token: String, uid: String) {
+        val baseUrl = store.read().baseUrl
+        network.act {
+            val result = FocusApi.tapNfcCheckin(baseUrl, token, uid)
+            val refreshed = if (result.ok) FocusApi.fetchState(store.read()) else null
+            handler.post {
+                if (destroyed || nfcSequence != bannerId) return@post
+                val now = System.currentTimeMillis()
+                if (refreshed?.successful == true) {
+                    refreshed.islandContext?.let(store::writeIslandContext)
+                }
+                val banner = NfcCheckinBanner.fromResult(bannerId, result, now)
+                nfcBanner = banner
+                vibrateNfc(result.ok)
+                if (!publisher.usesAtomicIsland()) {
+                    notifications.notify(OriginOsAtomicPublisher.NFC_NOTIFICATION_ID,
+                        publisher.nfcFallbackNotification(banner, store.read()))
+                }
+                changed()
+                applyState()
+            }
+        }
+    }
+
+    private fun vibrateNfc(success: Boolean) {
+        runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                getSystemService(VibratorManager::class.java)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Vibrator::class.java)
+            } ?: return
+            if (!vibrator.hasVibrator()) return
+            val effect = if (success) {
+                VibrationEffect.createOneShot(36L, VibrationEffect.DEFAULT_AMPLITUDE)
+            } else {
+                VibrationEffect.createWaveform(longArrayOf(0L, 40L, 70L, 40L), -1)
+            }
+            vibrator.vibrate(effect)
+        }
+    }
+
+    private fun activeNfcBanner(now: Long): NfcCheckinBanner? {
+        val current = nfcBanner ?: return null
+        if (current.isActive(now)) return current
+        nfcBanner = null
+        notifications.cancel(OriginOsAtomicPublisher.NFC_NOTIFICATION_ID)
+        return null
+    }
+
     private fun applyState() {
         handler.removeCallbacks(tick)
         val state = store.read()
@@ -128,9 +207,10 @@ class FocusService : Service() {
         val elapsed = SystemClock.elapsedRealtime()
         if (FocusRuntimeLease.stalled(lastTickAt, elapsed)) runtimeRecovery = true
         lastTickAt = elapsed
+        val activeNfc = activeNfcBanner(now)
         val scheduled = store.islandContext().enabled(now)
         popup.update(state, store.islandContext(), now, publisher.palette(state).accent, appVisible)
-        if (!scheduled && (state.mode == FocusMode.IDLE ||
+        if (activeNfc == null && !scheduled && (state.mode == FocusMode.IDLE ||
             state.mode == FocusMode.SETTLED && !state.summaryVisible(System.currentTimeMillis()) ||
             state.mode == FocusMode.ENDED && store.endedAcknowledgedCount() >= 3 && !state.summaryVisible(System.currentTimeMillis()))) {
             stopRuntime()
@@ -138,6 +218,12 @@ class FocusService : Service() {
         }
         if (!publish(state)) return
         checkReminder()
+        if (activeNfc != null && state.mode in setOf(FocusMode.IDLE, FocusMode.SETTLED) &&
+            !state.summaryVisible(now)) {
+            releaseWakeLock()
+            handler.postDelayed(tick, (activeNfc.expiresAtMs - now).coerceIn(100L, NfcCheckinBanner.LOADING_TTL_MS))
+            return
+        }
         if (state.mode in setOf(FocusMode.IDLE, FocusMode.SETTLED) &&
             !state.summaryVisible(now) && store.islandContext().countdown(state, store.due(now), now) == null &&
             store.islandContext().visibleTaskSync(state, store.due(now), now) == null) {
@@ -163,15 +249,16 @@ class FocusService : Service() {
         val publishStartedAt = SystemClock.elapsedRealtime()
         if (foregroundStarted && publishStartedAt < publishRetryAt) return true
         val now = System.currentTimeMillis()
+        val activeNfc = activeNfcBanner(now)
         val due = store.due(now)
-        val taskSync = store.islandContext().visibleTaskSync(state, due, now)
-        val countdown = if (taskSync == null) store.islandContext().countdown(state, due, now) else null
-        val visible = store.atomicEnabled() && (state.mode in setOf(FocusMode.FOCUSING, FocusMode.PAUSED, FocusMode.REST) ||
+        val taskSync = if (activeNfc == null) store.islandContext().visibleTaskSync(state, due, now) else null
+        val countdown = if (activeNfc == null && taskSync == null) store.islandContext().countdown(state, due, now) else null
+        val visible = store.atomicEnabled() && (activeNfc != null || state.mode in setOf(FocusMode.FOCUSING, FocusMode.PAUSED, FocusMode.REST) ||
             state.summaryVisible(now) || due != null || countdown != null || taskSync != null)
         val token = due?.let { store.reminderToken(it.kind, now) }.orEmpty()
         val atomic = publisher.usesAtomicIsland()
         val timerState = if (due != null) store.reminderState(now) else state
-        val systemTimer = if (atomic && publisher.supportsSystemTimer())
+        val systemTimer = if (activeNfc == null && atomic && publisher.supportsSystemTimer())
             AtomicSystemTimer.from(timerState, now, countdown, due != null) else null
         val timerProgress = if (state.mode == FocusMode.FOCUSING && state.plannedSeconds > 0)
             (state.elapsedNow(now) * 100 / state.plannedSeconds).coerceIn(0, 100).toInt() else 0
@@ -179,19 +266,20 @@ class FocusService : Service() {
         val presentedAt = store.islandPresentedAt(token)
         val presentation = AtomicRefreshPolicy.reminderPresentation(visible, atomic, token,
             presentedAt, store.islandCollapseSent(token), now)
-        val forceShowCard = presentation.expanded ?: if (runtimeRecovery || refreshPolicy.reminderCleared(token)) false else null
-        val firstPresentation = presentation.first
-        val clockBucket = countdown?.remaining(now) ?: when (state.mode) {
+        val forceShowCard = if (activeNfc != null) true else presentation.expanded ?: if (runtimeRecovery || refreshPolicy.reminderCleared(token)) false else null
+        val showSeconds = if (activeNfc != null && activeNfc.phase != NfcCheckinBanner.Phase.LOADING) NfcCheckinBanner.RESULT_SHOW_SECONDS else 0
+        val firstPresentation = activeNfc == null && presentation.first
+        val clockBucket = if (activeNfc != null) 0L else countdown?.remaining(now) ?: when (state.mode) {
             FocusMode.PAUSED -> (now - state.pausedAtEpochMs).coerceAtLeast(0) / 1000
             FocusMode.REST -> state.restElapsed(now)
             FocusMode.FOCUSING -> state.elapsedNow(now)
             else -> if (due != null) (now - store.reminderState(now).endedAtEpochMs).coerceAtLeast(0) / 1000 else 0
         }
         val stateKey = AtomicRefreshPolicy.StateKey.from(state, visible, atomic, publisher.palette(state).accent,
-            token, retryAction, store.transitionRevision(), taskSync?.key ?: countdown?.key.orEmpty(),
+            token, retryAction, store.transitionRevision(), activeNfc?.key ?: taskSync?.key ?: countdown?.key.orEmpty(),
             token.isNotBlank() && presentedAt != null && now - presentedAt >= AtomicRefreshPolicy.REMINDER_HOLD_MS)
         val elapsedNow = SystemClock.elapsedRealtime()
-        val holdingReminder = visible && atomic && token.isNotBlank() && presentedAt != null &&
+        val holdingReminder = activeNfc == null && visible && atomic && token.isNotBlank() && presentedAt != null &&
             now - presentedAt in 0 until AtomicRefreshPolicy.REMINDER_HOLD_MS
         if (!refreshPolicy.shouldPublish(stateKey, clockBucket, elapsedNow, !foregroundStarted || runtimeRecovery, holdingReminder,
                 systemTimerKey, systemTimer?.direction ?: 1)) return true
@@ -203,8 +291,8 @@ class FocusService : Service() {
         }
         return try {
             val notification = publisher.liveNotification(state, operation, retryAction = retryAction,
-                forceShowCard = forceShowCard, now = now, atomicAvailable = atomic,
-                countdown = countdown, systemTimer = systemTimer, taskSync = taskSync)
+                forceShowCard = forceShowCard, now = now, atomicAvailable = atomic, showSeconds = showSeconds,
+                countdown = countdown, systemTimer = systemTimer, taskSync = taskSync, nfcBanner = activeNfc)
             if (!foregroundStarted) startForeground(OriginOsAtomicPublisher.LIVE_NOTIFICATION_ID, notification)
             else notifications.notify(OriginOsAtomicPublisher.LIVE_NOTIFICATION_ID, notification)
             foregroundStarted = true
@@ -395,9 +483,12 @@ class FocusService : Service() {
         const val ACTION_DISMISS = "com.mutsumi.focus.DISMISS"
         const val ACTION_CLOSE_REMINDERS = "com.mutsumi.focus.CLOSE_REMINDERS"
         const val ACTION_OPEN_FROM_REMINDER = "com.mutsumi.focus.OPEN_FROM_REMINDER"
+        const val ACTION_NFC_CHECKIN = "com.mutsumi.focus.NFC_CHECKIN"
         const val EXTRA_SESSION_ID = "focus_session_id"
         const val EXTRA_REVISION = "focus_revision"
         const val EXTRA_REMINDER_TOKEN = "focus_reminder_token"
+        const val EXTRA_NFC_TOKEN = "nfc_checkin_token"
+        const val EXTRA_NFC_UID = "nfc_checkin_uid"
         private const val ACTION_SYNC = "com.mutsumi.focus.SYNC"
         private const val ACTION_CHECK = "com.mutsumi.focus.CHECK"
         private const val EXTRA_START_REQUEST = "focus_start_request"
@@ -457,6 +548,13 @@ class FocusService : Service() {
 
         fun action(context: Context, intent: Intent) = onMain { dispatch(context, intent) }
 
+        fun triggerNfcCheckin(context: Context, token: String, uid: String) = onMain {
+            dispatch(context, Intent(ACTION_NFC_CHECKIN).apply {
+                putExtra(EXTRA_NFC_TOKEN, token)
+                putExtra(EXTRA_NFC_UID, uid)
+            })
+        }
+
         fun acknowledgeFromNotification(context: Context, intent: Intent) {
             if (intent.action == ACTION_OPEN_FROM_REMINDER) action(context, Intent(intent))
         }
@@ -493,11 +591,14 @@ class FocusService : Service() {
         private fun dispatch(context: Context, intent: Intent) {
             val service = runningService
             if (service != null) {
-                if (service.matches(intent)) service.handleAction(intent.action.orEmpty()) else service.applyState()
+                if (intent.action == ACTION_NFC_CHECKIN) service.handleNfcIntent(intent)
+                else if (service.matches(intent)) service.handleAction(intent.action.orEmpty())
+                else service.applyState()
                 return
             }
             val store = FocusStateStore(context)
-            if (store.read().mode == FocusMode.IDLE && !store.islandContext().enabled(System.currentTimeMillis())) { stopAndCancel(context); return }
+            val isNfcTap = intent.action == ACTION_NFC_CHECKIN
+            if (!isNfcTap && store.read().mode == FocusMode.IDLE && !store.islandContext().enabled(System.currentTimeMillis())) { stopAndCancel(context); return }
             val request = ++nextStartRequest
             pendingStarts.add(request)
             intent.setClass(context, FocusService::class.java).putExtra(EXTRA_START_REQUEST, request)

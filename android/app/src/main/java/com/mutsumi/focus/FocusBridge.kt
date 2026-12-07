@@ -117,4 +117,22 @@ class FocusBridge(private val activity: MainActivity) {
             if (activity.hasTrustedDocument()) FocusService.clear(activity)
         }
     }
+
+    @JavascriptInterface
+    fun getNfcStatus(): String = activity.getNfcStatus()
+
+    @JavascriptInterface
+    fun openNfcSettings() = activity.runOnUiThread {
+        if (activity.hasTrustedDocument()) activity.openNfcSettings()
+    }
+
+    @JavascriptInterface
+    fun startNfcWrite(tagId: Long, uri: String, ruleName: String, label: String) = activity.runOnUiThread {
+        if (activity.hasTrustedDocument()) activity.startNfcWrite(tagId, uri, ruleName, label)
+    }
+
+    @JavascriptInterface
+    fun cancelNfcWrite() = activity.runOnUiThread {
+        activity.cancelNfcWrite(notifyWeb = false)
+    }
 }

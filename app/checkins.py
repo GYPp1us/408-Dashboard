@@ -16,6 +16,30 @@ from .focus_reporter import KEY_PATTERN, SOURCE_PATTERN, REPORT_BASE_URL, Report
 from .services import current_time
 
 TIME_PATTERN = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+NFC_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+NFC_UID_PATTERN = re.compile(r"^[0-9A-Fa-f]{4,32}$")
+NFC_URI_PREFIX = "mutsumi://nfc/"
+
+
+def normalize_nfc_uid(value, *, allow_empty=True):
+    if value is None or value == "":
+        return "" if allow_empty else None
+    if not isinstance(value, str):
+        raise ReporterError("invalid_nfc_uid")
+    cleaned = re.sub(r"[:\-\s]", "", value.strip())
+    if not cleaned and allow_empty:
+        return ""
+    if not NFC_UID_PATTERN.fullmatch(cleaned):
+        raise ReporterError("invalid_nfc_uid")
+    return cleaned.upper()
+
+
+def normalize_nfc_label(value):
+    if value is None:
+        return ""
+    if not isinstance(value, str) or len(value.strip()) > 40:
+        raise ReporterError("invalid_nfc_label")
+    return value.strip()
 
 
 def account_now(connection, user_id, now):
@@ -36,17 +60,22 @@ def validate_rule(payload):
     if start is not None or end is not None:
         if not isinstance(start, str) or not isinstance(end, str) or not TIME_PATTERN.fullmatch(start) or not TIME_PATTERN.fullmatch(end) or start == end:
             raise ReporterError("invalid_checkin_time_window")
+    nfc_raw = payload.get("nfc_enabled", False)
+    if type(nfc_raw) is not bool:
+        raise ReporterError("invalid_checkin_nfc")
     lat, lon = payload.get("latitude"), payload.get("longitude")
+    if nfc_raw and (lat is not None or lon is not None):
+        raise ReporterError("checkin_location_and_nfc_mutually_exclusive")
     if lat is not None or lon is not None:
         lat = number(lat, -90, 90, "invalid_checkin_location")
         lon = number(lon, -180, 180, "invalid_checkin_location")
     radius = payload.get("radius_meters", 200)
     if type(radius) is not int or not 50 <= radius <= 10000:
         raise ReporterError("invalid_checkin_radius")
-    label = payload.get("place_label", "")
+    label = "" if nfc_raw else payload.get("place_label", "")
     if not isinstance(label, str) or len(label) > 60:
         raise ReporterError("invalid_checkin_place_label")
-    return (name.strip(), start, end, label.strip(), lat, lon, radius)
+    return (name.strip(), start, end, label.strip(), lat, lon, radius, int(nfc_raw))
 
 
 def catalog(connection, user_id, now):
@@ -54,8 +83,24 @@ def catalog(connection, user_id, now):
     rows = connection.execute("""SELECT r.*, c.accepted_at AS completed_at FROM checkin_rules r
         LEFT JOIN checkin_records c ON c.rule_id=r.id AND c.user_id=r.user_id AND c.local_day=?
         WHERE r.user_id=? AND r.archived_at IS NULL ORDER BY r.id""", (day, user_id)).fetchall()
+    tag_rows = connection.execute(
+        """SELECT id, rule_id, tag_uid, label, created_at, last_used_at
+           FROM checkin_nfc_tags
+           WHERE user_id=? AND revoked_at IS NULL
+           ORDER BY id""",
+        (user_id,),
+    ).fetchall()
+    tags_by_rule = {}
+    for tag in tag_rows:
+        tags_by_rule.setdefault(tag["rule_id"], []).append(dict(tag))
+    items = []
+    for row in rows:
+        item = dict(row)
+        item["nfc_enabled"] = bool(item.get("nfc_enabled"))
+        item["nfc_tags"] = tags_by_rule.get(item["id"], [])
+        items.append(item)
     return {"date": day, "timezone": get_settings(connection, user_id).get("timezone", "Asia/Shanghai"),
-            "checkin_items": [dict(row) for row in rows]}
+            "checkin_items": items}
 
 
 def heatmap(connection, user_id, now, day_count):
@@ -122,7 +167,7 @@ def island_context(connection, user_id, now, sessions):
                         for r in current['checkin_items'] if r['time_start']]}
 
 
-def apply_frame(connection, user_id, payload, now):
+def apply_frame(connection, user_id, payload, now, *, via_nfc=False):
     source = payload.get("source", "app")
     if not isinstance(source, str) or not SOURCE_PATTERN.fullmatch(source):
         raise ReporterError("invalid_source")
@@ -141,6 +186,8 @@ def apply_frame(connection, user_id, payload, now):
         rule = connection.execute("SELECT * FROM checkin_rules WHERE id=? AND user_id=? AND archived_at IS NULL", (rule_id, user_id)).fetchone()
         if not rule:
             raise ReporterError("checkin_item_not_found", 404)
+        if rule["nfc_enabled"] and not via_nfc:
+            raise ReporterError("checkin_nfc_required", 409)
         existing = connection.execute("SELECT * FROM checkin_records WHERE user_id=? AND rule_id=? AND local_day=?", (user_id, rule_id, day)).fetchone()
         if existing:
             connection.commit()
@@ -172,6 +219,160 @@ def apply_frame(connection, user_id, payload, now):
     except Exception:
         connection.rollback()
         raise
+
+
+def issue_nfc_tag(connection, user_id, rule_id, payload, now):
+    label = normalize_nfc_label(payload.get("label", ""))
+    tag_uid = normalize_nfc_uid(payload.get("tag_uid", ""))
+    now_iso = now.astimezone(timezone.utc).isoformat()
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        rule = connection.execute(
+            "SELECT id, name, nfc_enabled FROM checkin_rules WHERE id=? AND user_id=? AND archived_at IS NULL",
+            (rule_id, user_id),
+        ).fetchone()
+        if not rule:
+            raise ReporterError("checkin_item_not_found", 404)
+        if not rule["nfc_enabled"]:
+            raise ReporterError("checkin_nfc_not_enabled", 409)
+        active_count = connection.execute(
+            "SELECT count(*) FROM checkin_nfc_tags WHERE user_id=? AND rule_id=? AND revoked_at IS NULL",
+            (user_id, rule_id),
+        ).fetchone()[0]
+        if active_count >= 10:
+            raise ReporterError("too_many_nfc_tags", 409)
+        if tag_uid:
+            connection.execute(
+                "UPDATE checkin_nfc_tags SET revoked_at=? WHERE user_id=? AND tag_uid=? AND revoked_at IS NULL",
+                (now_iso, user_id, tag_uid),
+            )
+        token = secrets.token_urlsafe(12)
+        cursor = connection.execute(
+            "INSERT INTO checkin_nfc_tags(user_id,rule_id,token,tag_uid,label,created_at) VALUES (?,?,?,?,?,?)",
+            (user_id, rule_id, token, tag_uid, label, now_iso),
+        )
+        connection.commit()
+        return {
+            "id": cursor.lastrowid,
+            "rule_id": rule_id,
+            "rule_name": rule["name"],
+            "token": token,
+            "uri": NFC_URI_PREFIX + token,
+            "tag_uid": tag_uid,
+            "label": label,
+            "created_at": now_iso,
+        }
+    except Exception:
+        connection.rollback()
+        raise
+
+
+def update_nfc_tag(connection, user_id, tag_id, payload, now):
+    has_uid = "tag_uid" in payload
+    has_label = "label" in payload
+    tag_uid = normalize_nfc_uid(payload.get("tag_uid")) if has_uid else None
+    label = normalize_nfc_label(payload.get("label")) if has_label else None
+    now_iso = now.astimezone(timezone.utc).isoformat()
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        tag = connection.execute(
+            "SELECT * FROM checkin_nfc_tags WHERE id=? AND user_id=? AND revoked_at IS NULL",
+            (tag_id, user_id),
+        ).fetchone()
+        if not tag:
+            raise ReporterError("nfc_tag_not_found", 404)
+        next_uid = tag_uid if has_uid else tag["tag_uid"]
+        next_label = label if has_label else tag["label"]
+        if has_uid and next_uid:
+            connection.execute(
+                "UPDATE checkin_nfc_tags SET revoked_at=? WHERE user_id=? AND tag_uid=? AND id!=? AND revoked_at IS NULL",
+                (now_iso, user_id, next_uid, tag_id),
+            )
+        connection.execute(
+            "UPDATE checkin_nfc_tags SET tag_uid=?, label=? WHERE id=? AND user_id=?",
+            (next_uid, next_label, tag_id, user_id),
+        )
+        connection.commit()
+        return {
+            "ok": True,
+            "tag": {
+                "id": tag["id"],
+                "rule_id": tag["rule_id"],
+                "tag_uid": next_uid,
+                "label": next_label,
+                "created_at": tag["created_at"],
+                "last_used_at": tag["last_used_at"],
+            },
+        }
+    except Exception:
+        connection.rollback()
+        raise
+
+
+def revoke_nfc_tag(connection, user_id, tag_id, now):
+    now_iso = now.astimezone(timezone.utc).isoformat()
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        cursor = connection.execute(
+            "UPDATE checkin_nfc_tags SET revoked_at=? WHERE id=? AND user_id=? AND revoked_at IS NULL",
+            (now_iso, tag_id, user_id),
+        )
+        if not cursor.rowcount:
+            raise ReporterError("nfc_tag_not_found", 404)
+        connection.commit()
+        return {"ok": True}
+    except Exception:
+        connection.rollback()
+        raise
+
+
+def tap_nfc_tag(connection, user_id, payload, now):
+    token = payload.get("token")
+    if not isinstance(token, str) or not NFC_TOKEN_PATTERN.fullmatch(token.strip()):
+        raise ReporterError("invalid_nfc_token", 400)
+    token = token.strip()
+    incoming_uid = normalize_nfc_uid(payload.get("tag_uid", ""))
+    tag = connection.execute(
+        "SELECT * FROM checkin_nfc_tags WHERE token=? AND user_id=? AND revoked_at IS NULL",
+        (token, user_id),
+    ).fetchone()
+    if not tag:
+        raise ReporterError("nfc_tag_not_found", 404)
+    rule = connection.execute(
+        "SELECT * FROM checkin_rules WHERE id=? AND user_id=? AND archived_at IS NULL",
+        (tag["rule_id"], user_id),
+    ).fetchone()
+    if not rule:
+        raise ReporterError("checkin_item_not_found", 404)
+    window = f"{rule['time_start']}–{rule['time_end']}" if rule["time_start"] else None
+    if not rule["nfc_enabled"]:
+        return None, ({"error": "checkin_nfc_not_enabled", "rule_name": rule["name"], "time_window": window}, 409)
+    if tag["tag_uid"] and (not incoming_uid or not hmac.compare_digest(tag["tag_uid"], incoming_uid)):
+        return None, ({"error": "nfc_tag_uid_mismatch", "rule_name": rule["name"], "time_window": window}, 409)
+    try:
+        result = apply_frame(
+            connection,
+            user_id,
+            {"source": "nfc", "state": "checkin", "checkin_item_id": rule["id"]},
+            now,
+            via_nfc=True,
+        )
+    except ReporterError as error:
+        return None, ({"error": error.code, "rule_name": rule["name"], "time_window": window}, error.status)
+    now_iso = now.astimezone(timezone.utc).isoformat()
+    connection.execute("UPDATE checkin_nfc_tags SET last_used_at=? WHERE id=?", (now_iso, tag["id"]))
+    connection.commit()
+    zone = account_now(connection, user_id, now).tzinfo
+    local_time = datetime.fromisoformat(result["accepted_at"]).astimezone(zone).strftime("%H:%M")
+    return {
+        **result,
+        "rule_id": rule["id"],
+        "rule_name": rule["name"],
+        "tag_id": tag["id"],
+        "tag_label": tag["label"],
+        "local_time": local_time,
+        "time_window": window,
+    }, None
 
 
 def connection_details(connection, user_id, rotate=False):
@@ -231,7 +432,7 @@ def register_checkins(app):
             conn.execute("BEGIN IMMEDIATE")
             if conn.execute("SELECT count(*) FROM checkin_rules WHERE user_id=? AND archived_at IS NULL", (user,)).fetchone()[0] >= 50:
                 raise ReporterError("too_many_checkin_items", 409)
-            cursor = conn.execute("INSERT INTO checkin_rules(user_id,name,time_start,time_end,place_label,latitude,longitude,radius_meters,created_at,created_day) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            cursor = conn.execute("INSERT INTO checkin_rules(user_id,name,time_start,time_end,place_label,latitude,longitude,radius_meters,nfc_enabled,created_at,created_day) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                                   (user, *values, now.isoformat(), account_now(conn, user, now).date().isoformat()))
             conn.commit()
             return jsonify(id=cursor.lastrowid), 201
@@ -262,12 +463,36 @@ def register_checkins(app):
             if not conn.execute("SELECT id FROM checkin_rules WHERE id=? AND user_id=? AND archived_at IS NULL", (item_id, user)).fetchone():
                 raise ReporterError("checkin_item_not_found", 404)
             if values:
-                conn.execute("UPDATE checkin_rules SET name=?,time_start=?,time_end=?,place_label=?,latitude=?,longitude=?,radius_meters=? WHERE id=? AND user_id=?", (*values, item_id, user))
+                conn.execute("UPDATE checkin_rules SET name=?,time_start=?,time_end=?,place_label=?,latitude=?,longitude=?,radius_meters=?,nfc_enabled=? WHERE id=? AND user_id=?", (*values, item_id, user))
             else:
                 conn.execute("UPDATE checkin_rules SET archived_at=?,archived_day=? WHERE id=? AND user_id=?", (now.isoformat(), account_now(conn, user, now).date().isoformat(), item_id, user))
+                conn.execute("UPDATE checkin_nfc_tags SET revoked_at=? WHERE rule_id=? AND user_id=? AND revoked_at IS NULL", (now.isoformat(), item_id, user))
             conn.commit()
             return jsonify(ok=True)
         return run(edit)
+
+    @app.post("/api/checkins/<int:item_id>/nfc-tags")
+    @user_required
+    def checkin_nfc_tag_create(item_id):
+        return run(lambda conn: (jsonify(issue_nfc_tag(conn, current_user_id(), item_id, payload(), current_time("UTC"))), 201))
+
+    @app.route("/api/checkins/nfc-tags/<int:tag_id>", methods=["PATCH", "DELETE"])
+    @user_required
+    def checkin_nfc_tag_manage(tag_id):
+        if request.method == "DELETE":
+            return run(lambda conn: jsonify(revoke_nfc_tag(conn, current_user_id(), tag_id, current_time("UTC"))))
+        return run(lambda conn: jsonify(update_nfc_tag(conn, current_user_id(), tag_id, payload(), current_time("UTC"))))
+
+    @app.post("/api/checkins/nfc/tap")
+    @user_required
+    def checkin_nfc_tap():
+        def handle(conn):
+            result, error = tap_nfc_tag(conn, current_user_id(), payload(), current_time("UTC"))
+            if error is not None:
+                body, status = error
+                return jsonify(body), status
+            return jsonify(result)
+        return run(handle)
 
     @app.post("/api/checkins/frame")
     @user_required

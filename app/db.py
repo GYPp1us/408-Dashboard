@@ -89,12 +89,26 @@ CREATE TABLE IF NOT EXISTS checkin_rules (
     latitude REAL,
     longitude REAL,
     radius_meters INTEGER NOT NULL DEFAULT 200,
+    nfc_enabled INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     created_day TEXT NOT NULL,
     archived_at TEXT,
     archived_day TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_checkin_rules_user ON checkin_rules(user_id, id);
+CREATE TABLE IF NOT EXISTS checkin_nfc_tags (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    rule_id INTEGER NOT NULL REFERENCES checkin_rules(id) ON DELETE CASCADE,
+    token TEXT NOT NULL UNIQUE,
+    tag_uid TEXT NOT NULL DEFAULT '',
+    label TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    last_used_at TEXT,
+    revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_checkin_nfc_tags_rule ON checkin_nfc_tags(user_id, rule_id, revoked_at);
+CREATE INDEX IF NOT EXISTS idx_checkin_nfc_tags_token ON checkin_nfc_tags(token);
 CREATE TABLE IF NOT EXISTS checkin_records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -903,6 +917,10 @@ def _hierarchy_ensure_history_columns(connection: sqlite3.Connection) -> None:
             "user_id": "INTEGER REFERENCES users(id)",
             "subject_id": "INTEGER REFERENCES user_subjects(id) ON DELETE SET NULL",
         })
+    if _table_exists(connection, "checkin_rules"):
+        _hierarchy_add_columns(connection, "checkin_rules", {
+            "nfc_enabled": "INTEGER NOT NULL DEFAULT 0",
+        })
 
 
 def _hierarchy_subject_target(
@@ -1695,6 +1713,7 @@ def export_migration_data(connection: sqlite3.Connection, now: datetime) -> dict
             "daily_task_events": _rows(connection, "SELECT * FROM daily_task_events ORDER BY id"),
             "checkin_rules": _rows(connection, "SELECT * FROM checkin_rules ORDER BY id"),
             "checkin_records": _rows(connection, "SELECT * FROM checkin_records ORDER BY id"),
+            "checkin_nfc_tags": _rows(connection, "SELECT * FROM checkin_nfc_tags ORDER BY id") if _table_exists(connection, "checkin_nfc_tags") else [],
             "focus_kline_challenge_events": _rows(connection, "SELECT * FROM focus_kline_challenge_events ORDER BY id") if _table_exists(connection, "focus_kline_challenge_events") else [],
             "scores": list_scores(connection),
             "plans": list_plans(connection),

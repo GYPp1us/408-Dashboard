@@ -20,4 +20,12 @@
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:statusBarColor">@color/mutsumi_paper</item>
     </style>
+    <style name="Theme.MutsumiFocus.NfcTrampoline" parent="android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowDisablePreview">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
 </resources>
