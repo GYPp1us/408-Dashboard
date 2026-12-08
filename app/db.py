@@ -216,6 +216,8 @@ CREATE TABLE IF NOT EXISTS daily_tasks (
     completed INTEGER NOT NULL DEFAULT 0 CHECK(completed IN (0,1)),
     completed_at TEXT,
     archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)),
+    rolled_to_task_id INTEGER REFERENCES daily_tasks(id) ON DELETE SET NULL,
+    carried_from_date TEXT,
     revision INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -921,6 +923,16 @@ def _hierarchy_ensure_history_columns(connection: sqlite3.Connection) -> None:
         _hierarchy_add_columns(connection, "checkin_rules", {
             "nfc_enabled": "INTEGER NOT NULL DEFAULT 0",
         })
+    if _table_exists(connection, "daily_tasks"):
+        _hierarchy_add_columns(connection, "daily_tasks", {
+            "rolled_to_task_id": "INTEGER REFERENCES daily_tasks(id) ON DELETE SET NULL",
+            "carried_from_date": "TEXT",
+        })
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS daily_tasks_pending_rollover "
+            "ON daily_tasks(user_id, plan_date) "
+            "WHERE completed = 0 AND archived = 0 AND rolled_to_task_id IS NULL"
+        )
 
 
 def _hierarchy_subject_target(

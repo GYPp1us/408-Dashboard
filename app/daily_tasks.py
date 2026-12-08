@@ -91,9 +91,133 @@ def completion(conn, user, task, value, source, now):
     return True
 
 
+def _normalized_title(value):
+    return ' '.join(unicodedata.normalize('NFKC', value or '').casefold().split())
+
+
+def rollover_overdue_tasks(conn, user, now):
+    """Roll uncompleted, non-archived tasks from past dates into today's plan.
+
+    Past rows remain uncompleted on their original dates (linked via
+    `rolled_to_task_id`) so historical heatmaps and settled reports stay
+    accurate and completed/archived tasks never resurrect.
+    """
+    today_date = local_day(conn, user, now)
+    probe = conn.execute(
+        'SELECT 1 FROM daily_tasks '
+        'WHERE user_id=? AND plan_date<? AND completed=0 AND archived=0 AND rolled_to_task_id IS NULL '
+        'LIMIT 1',
+        (user, today_date),
+    ).fetchone()
+    if not probe:
+        return False
+
+    manage_tx = not conn.in_transaction
+    if manage_tx:
+        conn.execute('BEGIN IMMEDIATE')
+    try:
+        overdue = conn.execute(
+            'SELECT * FROM daily_tasks '
+            'WHERE user_id=? AND plan_date<? AND completed=0 AND archived=0 AND rolled_to_task_id IS NULL '
+            'ORDER BY plan_date ASC, sort_order ASC, id ASC',
+            (user, today_date),
+        ).fetchall()
+        if not overdue:
+            if manage_tx:
+                conn.commit()
+            return False
+
+        groups = {}
+        order_keys = []
+        for row in overdue:
+            key = (row['source'], row['external_id'])
+            origin = row['carried_from_date'] or row['plan_date']
+            if key not in groups:
+                groups[key] = {'rows': [row], 'latest': row, 'origin': origin}
+                order_keys.append(key)
+            else:
+                group = groups[key]
+                group['rows'].append(row)
+                group['latest'] = row
+                if origin < group['origin']:
+                    group['origin'] = origin
+
+        existing_today_rows = conn.execute(
+            'SELECT id, source, external_id, title, archived FROM daily_tasks WHERE user_id=? AND plan_date=?',
+            (user, today_date),
+        ).fetchall()
+        by_identity = {(r['source'], r['external_id']): r['id'] for r in existing_today_rows}
+        active_manual_titles = {
+            _normalized_title(r['title']): r['id']
+            for r in existing_today_rows
+            if r['source'] == 'manual' and not r['archived']
+        }
+
+        next_order_row = conn.execute(
+            'SELECT coalesce(max(sort_order), -1) + 1 AS next_order '
+            'FROM daily_tasks WHERE user_id=? AND plan_date=? AND archived=0',
+            (user, today_date),
+        ).fetchone()
+        next_order = int(next_order_row['next_order'])
+        at = now.astimezone(timezone.utc).isoformat()
+        rolled_any = False
+
+        for key in order_keys:
+            group = groups[key]
+            latest = group['latest']
+            target_id = by_identity.get(key)
+            if target_id is None and latest['source'] == 'manual':
+                target_id = active_manual_titles.get(_normalized_title(latest['title']))
+
+            if target_id is None:
+                order = min(next_order, 10000)
+                next_order += 1
+                cursor = conn.execute(
+                    'INSERT INTO daily_tasks('
+                    'user_id,plan_date,source,external_id,title,note,subject_id,focus_item_id,'
+                    'target_minutes,sort_order,archived,carried_from_date,created_at,updated_at'
+                    ') VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?)',
+                    (
+                        user,
+                        today_date,
+                        latest['source'],
+                        latest['external_id'],
+                        latest['title'],
+                        latest['note'],
+                        latest['subject_id'],
+                        latest['focus_item_id'],
+                        latest['target_minutes'],
+                        order,
+                        group['origin'],
+                        at,
+                        at,
+                    ),
+                )
+                target_id = cursor.lastrowid
+                by_identity[key] = target_id
+                rolled_any = True
+
+            for src in group['rows']:
+                conn.execute(
+                    'UPDATE daily_tasks SET rolled_to_task_id=? WHERE id=? AND user_id=?',
+                    (target_id, src['id'], user),
+                )
+                rolled_any = True
+
+        if manage_tx:
+            conn.commit()
+        return rolled_any
+    except Exception:
+        if manage_tx:
+            conn.rollback()
+        raise
+
+
 def catalog(conn, user, now, day=None):
     close_info = market_close_info(conn, user, now)
     day = plan_day(day, close_info['today_date'])
+    if day == close_info['today_date']:
+        rollover_overdue_tasks(conn, user, now)
     rows = conn.execute('SELECT * FROM daily_tasks WHERE user_id=? AND plan_date=? AND archived=0 ORDER BY sort_order,id', (user, day)).fetchall()
     tasks = []
     # Reuse the established pause-aware, per-session calculation rather than
@@ -127,6 +251,7 @@ def catalog(conn, user, now, day=None):
 
 
 def heatmap(conn, user, now, day_count):
+    rollover_overdue_tasks(conn, user, now)
     first = now.date() - timedelta(days=max(0, day_count - 1))
     totals = {r['plan_date']: (r['completed'], r['total']) for r in conn.execute(
         """SELECT plan_date, sum(completed) AS completed, count(*) AS total
@@ -142,6 +267,7 @@ def heatmap(conn, user, now, day_count):
 
 
 def summary(conn, user, now):
+    rollover_overdue_tasks(conn, user, now)
     day = local_day(conn, user, now)
     row = conn.execute('SELECT count(*) AS total,coalesce(sum(completed),0) AS completed,coalesce(sum(revision),0) AS revisions,coalesce(max(updated_at),\'\') AS updated FROM daily_tasks WHERE user_id=? AND plan_date=? AND archived=0', (user, day)).fetchone()
     return {'date': day, 'total': row['total'], 'completed': row['completed'], 'revision': f"{day}:{row['total']}:{row['completed']}:{row['revisions']}:{row['updated']}"}
@@ -157,6 +283,8 @@ def upsert(conn, user, payload, now):
     conn.execute('BEGIN IMMEDIATE')
     changed = False
     try:
+        if day == local_day(conn, user, now):
+            rollover_overdue_tasks(conn, user, now)
         seen = set()
         for position, data in enumerate(entries):
             if not isinstance(data, dict):
@@ -346,6 +474,8 @@ def create_manual_task(conn, user, data, now):
     at = now.astimezone(timezone.utc).isoformat()
     conn.execute('BEGIN IMMEDIATE')
     try:
+        if day == local_day(conn, user, now):
+            rollover_overdue_tasks(conn, user, now)
         order = data.get('sort_order')
         if order is None:
             row = conn.execute('SELECT coalesce(max(sort_order), -1) + 1 AS next_order FROM daily_tasks WHERE user_id=? AND plan_date=? AND archived=0', (user, day)).fetchone()

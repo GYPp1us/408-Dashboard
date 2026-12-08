@@ -412,3 +412,152 @@ def test_tasks_created_after_market_close_roll_over_to_next_day(tmp_path, monkey
     custom_after = client.post('/api/daily-tasks', json={'title': '自定义收盘后任务'})
     assert custom_after.status_code == 201
     assert custom_after.get_json()['date'] == '2026-10-25'
+
+
+def test_uncompleted_tasks_roll_over_to_next_day_without_duplicating_or_resurrecting(tmp_path, monkeypatch):
+    clock = {'now': datetime.fromisoformat('2026-10-24T19:00:00+08:00')}
+    for module in ['app.routes', 'app.daily_tasks', 'app.daily_task_push']:
+        attr = '_now' if module == 'app.routes' else 'current_time'
+        monkeypatch.setattr(module + '.' + attr, lambda zone='UTC': clock['now'].astimezone(ZoneInfo(zone)))
+    app = create_app({
+        'TESTING': True,
+        'DATABASE': str(tmp_path / 'next-day-rollover.sqlite3'),
+        'SECRET_KEY': 'test',
+        'ADMIN_PASSWORD': 'test-password',
+        'COOKIE_SECURE': False,
+    })
+    client = app.test_client()
+    assert client.post('/login', data={'password': 'test-password'}).status_code == 302
+    details = client.post('/api/daily-plan-reporter/connection').get_json()
+    report_path = urlsplit(details['report_url']).path
+    item = client.get('/api/focus-items').get_json()['focus_items'][0]
+
+    # Day 1 (2026-10-24): 1 completed, 1 archived, 2 uncompleted (manual + agent), 1 duplicate-title manual
+    done_task = client.post('/api/daily-tasks', json={'title': '今日已完成项'}).get_json()['task']
+    client.post('/api/daily-tasks/complete', json={'task_id': done_task['id'], 'completed': True})
+    archived_task = client.post('/api/daily-tasks', json={'title': '今日已删除项'}).get_json()['task']
+    client.delete(f"/api/daily-tasks/{archived_task['id']}")
+    carry_manual = client.post('/api/daily-tasks', json={
+        'title': '未完成数据结构复盘',
+        'note': '继续刷图论',
+        'target_minutes': 50,
+        'focus_item_id': item['id'],
+    }).get_json()['task']
+    client.post('/api/daily-tasks', json={'title': '明日已手建同名项'})
+    agent_resp = client.post(report_path, json={
+        'tasks': [{'external_id': 'agent-carry-1', 'title': '未完成 Agent 模考', 'target_minutes': 90}]
+    }).get_json()
+    agent_carry = next(t for t in agent_resp['tasks'] if t['external_id'] == 'agent-carry-1')
+
+    # After market close on Day 1: pre-create Day 2 tasks (one new + one same manual title)
+    clock['now'] = datetime.fromisoformat('2026-10-24T22:10:00+08:00')
+    assert client.post('/api/daily-tasks', json={'title': '明日新计划'}).get_json()['date'] == '2026-10-25'
+    assert client.post('/api/daily-tasks', json={'title': '明日已手建同名项'}).get_json()['date'] == '2026-10-25'
+    # Still Day 1: uncompleted tasks remain on Day 1 and have not prematurely duplicated into Day 2
+    assert client.get('/api/daily-tasks').get_json()['total'] == 4
+    assert client.get('/api/daily-tasks?date=2026-10-25').get_json()['total'] == 2
+
+    # Day 2 (2026-10-25): first dashboard/catalog read rolls over Day 1 uncompleted tasks automatically
+    clock['now'] = datetime.fromisoformat('2026-10-25T08:30:00+08:00')
+    dash = client.get('/api/dashboard').get_json()
+    assert dash['daily_plan']['date'] == '2026-10-25'
+    assert dash['daily_plan']['total'] == 4  # 2 pre-created + 2 rolled (同名手动项已去重)
+    assert dash['daily_plan']['completed'] == 0
+
+    day2 = client.get('/api/daily-tasks').get_json()
+    titles_day2 = [t['title'] for t in day2['tasks']]
+    assert titles_day2 == ['明日新计划', '明日已手建同名项', '未完成 Agent 模考', '未完成数据结构复盘']
+    rolled_manual = next(t for t in day2['tasks'] if t['title'] == '未完成数据结构复盘')
+    rolled_agent = next(t for t in day2['tasks'] if t['title'] == '未完成 Agent 模考')
+    assert rolled_manual['id'] != carry_manual['id']
+    assert rolled_manual['carried_from_date'] == '2026-10-24'
+    assert rolled_manual['note'] == '继续刷图论'
+    assert rolled_manual['target_minutes'] == 50
+    assert rolled_manual['focus_item_id'] == item['id']
+    assert rolled_agent['carried_from_date'] == '2026-10-24'
+    assert rolled_agent['external_id'] == agent_carry['external_id']
+
+    # Historical Day 1 remains truthful (1/4 completed, not rewritten to 1/1)
+    day1_hist = client.get('/api/daily-tasks?date=2026-10-24').get_json()
+    assert day1_hist['total'] == 4 and day1_hist['completed'] == 1
+    heat = {row['date']: row for row in dash['daily_task_heatmap']}
+    assert heat['2026-10-24']['completed'] == 1 and heat['2026-10-24']['total'] == 4
+    assert heat['2026-10-25']['completed'] == 0 and heat['2026-10-25']['total'] == 4
+
+    # On Day 2: complete the agent task, delete '明日新计划', edit rolled_manual, leave '明日已手建同名项' uncompleted
+    client.post('/api/daily-tasks/complete', json={'task_id': rolled_agent['id'], 'completed': True})
+    day2_new = next(t for t in day2['tasks'] if t['title'] == '明日新计划')
+    client.delete(f"/api/daily-tasks/{day2_new['id']}")
+    client.put(f"/api/daily-tasks/{rolled_manual['id']}", json={'title': '未完成数据结构复盘（强化）', 'target_minutes': 60})
+
+    # Skip Day 3 (2026-10-26) completely and open directly on Day 4 (2026-10-27)
+    clock['now'] = datetime.fromisoformat('2026-10-27T09:00:00+08:00')
+    day4 = client.get('/api/daily-tasks').get_json()
+    assert day4['date'] == '2026-10-27'
+    assert [t['title'] for t in day4['tasks']] == ['明日已手建同名项', '未完成数据结构复盘（强化）']
+    carried_d4 = next(t for t in day4['tasks'] if t['title'] == '未完成数据结构复盘（强化）')
+    assert carried_d4['carried_from_date'] == '2026-10-24'
+    assert carried_d4['target_minutes'] == 60
+    # Completed agent task & deleted tasks never resurrect
+    assert all('Agent' not in t['title'] and '明日新计划' not in t['title'] and '已删除' not in t['title'] for t in day4['tasks'])
+
+    # Settlement on Day 5 (2026-10-28) triggers rollover cleanly inside the settlement transaction
+    clock['now'] = datetime.fromisoformat('2026-10-28T22:30:00+08:00')
+    settled = client.post('/api/daily-settlement', json={'expected_date': '2026-10-28'})
+    assert settled.status_code == 201
+    assert settled.get_json()['report']['daily_tasks']['total'] == 2
+
+
+def test_legacy_daily_tasks_table_migrates_and_rolls_over(tmp_path, monkeypatch):
+    db_path = tmp_path / 'legacy-daily.sqlite3'
+    conn = connect(str(db_path))
+    conn.executescript("""
+        CREATE TABLE daily_tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            plan_date TEXT NOT NULL,
+            source TEXT NOT NULL,
+            external_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            subject_id INTEGER,
+            focus_item_id INTEGER,
+            target_minutes INTEGER,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            completed INTEGER NOT NULL DEFAULT 0,
+            completed_at TEXT,
+            archived INTEGER NOT NULL DEFAULT 0,
+            revision INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(user_id, plan_date, source, external_id)
+        );
+    """)
+    conn.execute(
+        "INSERT INTO daily_tasks(user_id,plan_date,source,external_id,title,created_at,updated_at) "
+        "VALUES (1,'2026-10-23','manual','manual:legacy1','历史未完成项','2026-10-23T10:00:00+00:00','2026-10-23T10:00:00+00:00')"
+    )
+    conn.commit()
+    conn.close()
+
+    now = datetime.fromisoformat('2026-10-24T09:00:00+08:00')
+    for module in ['app.routes', 'app.daily_tasks', 'app.daily_task_push']:
+        attr = '_now' if module == 'app.routes' else 'current_time'
+        monkeypatch.setattr(module + '.' + attr, lambda zone='UTC': now.astimezone(ZoneInfo(zone)))
+
+    app = create_app({
+        'TESTING': True,
+        'DATABASE': str(db_path),
+        'SECRET_KEY': 'test',
+        'ADMIN_PASSWORD': 'test-password',
+        'COOKIE_SECURE': False,
+    })
+    client = app.test_client()
+    assert client.post('/login', data={'password': 'test-password'}).status_code == 302
+    today = client.get('/api/daily-tasks').get_json()
+    assert today['date'] == '2026-10-24'
+    assert len(today['tasks']) == 1
+    assert today['tasks'][0]['title'] == '历史未完成项'
+    assert today['tasks'][0]['carried_from_date'] == '2026-10-23'
+
+
