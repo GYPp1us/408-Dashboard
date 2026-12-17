@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="{{ static_asset('viewport-scale.css') }}">
   {% if page_name == 'home' %}<link rel="stylesheet" href="{{ static_asset('daily-report.css') }}">{% endif %}
   <link rel="stylesheet" href="{{ static_asset('focus-entry.css') }}">
-  {% if page_name in ['home', 'settings'] %}<link rel="stylesheet" href="{{ static_asset('app-pages.css') }}">{% endif %}
+  {% if page_name in ['home', 'settings'] %}<link rel="stylesheet" href="{{ static_asset('app-pages.css') }}"><link rel="stylesheet" href="{{ static_asset('phase-settlement.css') }}">{% endif %}
   {% if page_name == 'home' %}<link rel="stylesheet" href="{{ static_asset('day-timeline.css') }}">{% endif %}
   <link rel="stylesheet" href="{{ static_asset('status-bar.css') }}">
 </head>
@@ -21,7 +21,7 @@
   <div class="app-shell">
     <header class="status-bar">
       <div class="status-title"><i></i><strong>408 Focus Console</strong><span id="today-date" class="console-date">读取中</span></div>
-      <div class="exam-countdown"><small>距考研</small><strong id="exam-days">-- 天</strong><span id="exam-clock">--:--:--</span></div>
+      <button type="button" id="exam-countdown-btn" class="exam-countdown" title="主线阶段倒计时"><small id="exam-phase-label">距考研</small><strong id="exam-days">-- 天</strong><span id="exam-clock">--:--:--</span></button>
       <div class="score-board"><div class="score-window"><div id="score-track" class="score-track"><div class="score-row"><span>正在读取成绩</span><b>-- / --</b><em>--</em></div></div></div></div>
       <div class="current-state">
         <div class="status-session"><span id="state-dot" class="state-dot" role="status" aria-label="正在检测连接" title="正在检测连接"></span><span id="current-state" tabindex="0" data-tooltip="准备学习">准备学习</span></div>
@@ -90,6 +90,7 @@
   <div id="toast" class="toast" role="status"></div>
   {% if page_name == 'home' %}{% include 'includes/detail_drawer.html' %}{% endif %}
   {% if page_name == 'home' %}{% include 'includes/daily_report.html' %}{% endif %}
+  {% if page_name in ['home', 'settings'] %}{% include 'includes/phase_modals.html' %}{% endif %}
   <script src="{{ static_asset('vendor/gsap.min.js') }}"></script>
   <script src="{{ static_asset('vendor/Draggable.min.js') }}"></script>
   <script src="{{ static_asset('vendor/Flip.min.js') }}"></script>
@@ -107,7 +108,7 @@
   {% if page_name == 'home' %}<script src="{{ static_asset('day-timeline.js') }}" defer></script>{% endif %}
   <script src="{{ static_asset('paper-tape.js') }}" defer></script>
   <script src="{{ static_asset('drawer-gestures.js') }}" defer></script>
-  {% if page_name in ['home', 'settings'] %}<script src="{{ static_asset('app-pages.js') }}" defer></script>{% endif %}
+  {% if page_name in ['home', 'settings'] %}<script src="{{ static_asset('app-pages.js') }}" defer></script><script src="{{ static_asset('phase-settlement.js') }}" defer></script>{% endif %}
   {% if page_name in ['home', 'account', 'settings'] %}<script src="{{ static_asset('friends.js') }}" defer></script>{% endif %}
   <script src="{{ static_asset('app.js') }}" defer></script>
   <script src="{{ static_asset('island-context.js') }}" defer></script>

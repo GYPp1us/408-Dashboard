@@ -1,0 +1,14 @@
+<div id="phase-frozen-banner" class="phase-frozen-banner" role="region" aria-label="主线休赛期锁定提示" hidden>
+  <div class="phase-frozen-banner-copy">
+    <span class="phase-lock-pill">休赛期 · 已冻结</span>
+    <p id="phase-frozen-banner-text">当前主线已收官，专注指数与热度图已锁定，每日任务与打卡已归档。</p>
+  </div>
+  <div class="phase-frozen-banner-actions">
+    <button type="button" class="ui-button ui-button--secondary ui-button--sm" data-phase-show-settlement>返回结算展示页</button>
+    {% if not is_guest %}<button type="button" class="ui-button ui-button--primary ui-button--sm" data-phase-open-register>开启下一主线</button>{% endif %}
+  </div>
+</div>
+
+<section id="phase-settlement-view" class="phase-settlement" aria-label="主线阶段结算展示" hidden>
+  <div id="phase-settlement-host" class="phase-settlement-host"></div>
+</section>

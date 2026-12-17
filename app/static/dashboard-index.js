@@ -126,7 +126,9 @@
     }
     updateDayMetrics(data, data.current);
     const date = data.intraday_date;
-    $("[data-index-updated]").textContent = `${date && date !== todayDate() ? `回看 ${date} · ` : ""}更新 ${updateClock(data.updated_at, data)}`;
+    $("[data-index-updated]").textContent = data.phase_locked
+      ? `主线已收官 · 指数定格于 ${data.frozen_end_date || date || "阶段末日"}`
+      : `${date && date !== todayDate() ? `回看 ${date} · ` : ""}更新 ${updateClock(data.updated_at, data)}`;
     $("[data-index-retry]").hidden = true;
     if (!homeChart && visible()) homeChart = createChart($("[data-index-chart]"));
     if (homeChart) setLine(homeChart, data);
@@ -146,7 +148,7 @@
     $(".home-index-quote").classList.toggle("index-fall", change < 0);
   }
   function dayStatistics(data, value, projection = null) {
-    const market = marketFor(data), date = todayDate();
+    const market = marketFor(data), date = data.phase_locked ? (data.frozen_end_date || data.intraday_date || todayDate()) : todayDate();
     if (!market || market.date !== date) return null;
     const candle = [data.day, data.today, ...(data.candles || [])].find((row) => row?.date === date);
     if (!candle || !Number.isFinite(Number(candle.open))) return null;
@@ -252,6 +254,7 @@
     // Keep a forced state refresh queued while hidden or while an older
     // response is in flight. Its response must not restart the old direction.
     if (!visible() || !latest || livePending) return livePending;
+    if (latest.phase_locked) return;
     if (!liveRefreshDue && live && Date.now() - live.receivedAt < LIVE_POLL_MS) return;
     const requestVersion = liveRequestVersion;
     liveRefreshDue = false;
@@ -456,9 +459,11 @@
       const epoch = Date.parse(data.now);
       if (Number.isFinite(epoch)) dashboardClock = { epoch, receivedAt:Date.now() };
     }
-    const signature = JSON.stringify([todayDate(), active?.id || null, active?.paused_at || null, data.today_focus?.count, data.daily_settlement?.id]);
-    if (priorDay && todayDate() !== priorDay) { live = null; refreshDue = true; refreshFull(true); }
-    else if (context !== null && context !== signature) refreshLive(true);
+    const phaseKey = `${Boolean(data.main_phase?.is_locked)}:${data.main_phase?.active_phase?.id || ""}:${data.main_phase?.frozen_end_date || ""}`;
+    const signature = JSON.stringify([todayDate(), active?.id || null, active?.paused_at || null, data.today_focus?.count, data.daily_settlement?.id, phaseKey]);
+    if ((priorDay && todayDate() !== priorDay) || (latest && Boolean(latest.phase_locked) !== Boolean(data.main_phase?.is_locked))) {
+      live = null; refreshDue = true; refreshFull(true);
+    } else if (context !== null && context !== signature) refreshLive(true);
     context = signature;
     if (!latest) refreshFull();
     else refreshLive();
@@ -467,7 +472,9 @@
     applyChartTheme(homeChart, $("[data-index-chart]"));
   });
   $("[data-index-retry]").addEventListener("click", () => refreshFull(true));
-  new MutationObserver(() => { if (visible()) { if (refreshDue || !latest) refreshFull(); else { render(latest); liveSecond(); refreshLive(); } } }).observe(view, { attributes:true, attributeFilter:["hidden", "class", "style"] });
+  const checkReveal = () => { if (visible()) { if (refreshDue || !latest) refreshFull(); else { render(latest); liveSecond(); refreshLive(); } } };
+  new MutationObserver(checkReveal).observe(view, { attributes:true, attributeFilter:["hidden", "class", "style"] });
+  new MutationObserver(checkReveal).observe(document.body, { attributes:true, attributeFilter:["class"] });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { if (refreshDue || !latest) refreshFull(); else refreshLive(true); } });
   setInterval(liveSecond, 100);
   setInterval(() => { if (visible()) refreshLive(); }, LIVE_POLL_MS);

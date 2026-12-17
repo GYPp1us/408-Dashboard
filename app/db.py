@@ -201,6 +201,22 @@ CREATE TABLE IF NOT EXISTS daily_settlements (
     report_json TEXT,
     UNIQUE(user_id, settlement_date)
 );
+CREATE TABLE IF NOT EXISTS main_phases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    target_date TEXT NOT NULL,
+    started_date TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'ended')),
+    ended_at TEXT,
+    frozen_end_date TEXT,
+    end_reason TEXT,
+    settlement_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS main_phases_user_status ON main_phases(user_id, status, id DESC);
 CREATE TABLE IF NOT EXISTS daily_tasks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -218,6 +234,7 @@ CREATE TABLE IF NOT EXISTS daily_tasks (
     archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)),
     rolled_to_task_id INTEGER REFERENCES daily_tasks(id) ON DELETE SET NULL,
     carried_from_date TEXT,
+    archived_phase_id INTEGER REFERENCES main_phases(id) ON DELETE SET NULL,
     revision INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -922,11 +939,13 @@ def _hierarchy_ensure_history_columns(connection: sqlite3.Connection) -> None:
     if _table_exists(connection, "checkin_rules"):
         _hierarchy_add_columns(connection, "checkin_rules", {
             "nfc_enabled": "INTEGER NOT NULL DEFAULT 0",
+            "archived_phase_id": "INTEGER REFERENCES main_phases(id) ON DELETE SET NULL",
         })
     if _table_exists(connection, "daily_tasks"):
         _hierarchy_add_columns(connection, "daily_tasks", {
             "rolled_to_task_id": "INTEGER REFERENCES daily_tasks(id) ON DELETE SET NULL",
             "carried_from_date": "TEXT",
+            "archived_phase_id": "INTEGER REFERENCES main_phases(id) ON DELETE SET NULL",
         })
         connection.execute(
             "CREATE INDEX IF NOT EXISTS daily_tasks_pending_rollover "
@@ -1720,6 +1739,7 @@ def export_migration_data(connection: sqlite3.Connection, now: datetime) -> dict
             "focus_sessions": _rows(connection, "SELECT * FROM focus_sessions ORDER BY id"),
             "focus_pauses": _rows(connection, "SELECT * FROM focus_pauses ORDER BY id"),
             "daily_settlements": _rows(connection, "SELECT * FROM daily_settlements ORDER BY id"),
+            "main_phases": _rows(connection, "SELECT * FROM main_phases ORDER BY id") if _table_exists(connection, "main_phases") else [],
             "daily_tasks": _rows(connection, "SELECT * FROM daily_tasks ORDER BY id"),
             "daily_task_focus_links": _rows(connection, "SELECT * FROM daily_task_focus_links ORDER BY session_id"),
             "daily_task_events": _rows(connection, "SELECT * FROM daily_task_events ORDER BY id"),
@@ -1776,6 +1796,7 @@ def clear_user_data(connection: sqlite3.Connection) -> None:
     connection.execute("BEGIN IMMEDIATE")
     connection.execute("DELETE FROM daily_task_outbox")
     connection.execute("DELETE FROM daily_tasks")
+    connection.execute("DELETE FROM main_phases")
     connection.execute("DELETE FROM focus_sessions")
     connection.execute("DELETE FROM daily_settlements")
     connection.execute("DELETE FROM scores")

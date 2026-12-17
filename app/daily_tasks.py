@@ -214,9 +214,11 @@ def rollover_overdue_tasks(conn, user, now):
 
 
 def catalog(conn, user, now, day=None):
+    from .main_phases import sync_main_phase
+    phase_ctx = sync_main_phase(conn, user, now)
     close_info = market_close_info(conn, user, now)
     day = plan_day(day, close_info['today_date'])
-    if day == close_info['today_date']:
+    if day == close_info['today_date'] and not phase_ctx['is_locked']:
         rollover_overdue_tasks(conn, user, now)
     rows = conn.execute('SELECT * FROM daily_tasks WHERE user_id=? AND plan_date=? AND archived=0 ORDER BY sort_order,id', (user, day)).fetchall()
     tasks = []
@@ -242,6 +244,8 @@ def catalog(conn, user, now, day=None):
         'default_create_date': close_info['default_create_date'],
         'after_close': close_info['after_close'],
         'market_close_time': close_info['market_close_time'],
+        'phase_locked': phase_ctx['is_locked'],
+        'frozen_end_date': phase_ctx['frozen_end_date'],
         'tasks': tasks,
         'total': len(tasks),
         'completed': sum(t['completed'] for t in tasks),
@@ -250,16 +254,26 @@ def catalog(conn, user, now, day=None):
     }
 
 
-def heatmap(conn, user, now, day_count):
-    rollover_overdue_tasks(conn, user, now)
-    first = now.date() - timedelta(days=max(0, day_count - 1))
+def heatmap(conn, user, now, day_count, dates=None):
+    from .main_phases import sync_main_phase
+    phase_ctx = sync_main_phase(conn, user, now)
+    if not phase_ctx['is_locked']:
+        rollover_overdue_tasks(conn, user, now)
+    if dates is not None:
+        day_keys = [d.isoformat() for d in dates]
+        start_iso = day_keys[0] if day_keys else now.date().isoformat()
+        end_iso = day_keys[-1] if day_keys else now.date().isoformat()
+    else:
+        first = now.date() - timedelta(days=max(0, day_count - 1))
+        day_keys = [(first + timedelta(days=index)).isoformat() for index in range(day_count)]
+        start_iso = first.isoformat()
+        end_iso = now.date().isoformat()
     totals = {r['plan_date']: (r['completed'], r['total']) for r in conn.execute(
         """SELECT plan_date, sum(completed) AS completed, count(*) AS total
-           FROM daily_tasks WHERE user_id=? AND archived=0 AND plan_date BETWEEN ? AND ?
-           GROUP BY plan_date""", (user, first.isoformat(), now.date().isoformat()))}
+           FROM daily_tasks WHERE user_id=? AND (archived=0 OR archived_phase_id IS NOT NULL) AND plan_date BETWEEN ? AND ?
+           GROUP BY plan_date""", (user, start_iso, end_iso))}
     result = []
-    for index in range(day_count):
-        day = (first + timedelta(days=index)).isoformat()
+    for day in day_keys:
         completed, total = totals.get(day, (0, 0))
         result.append({'date': day, 'completed': completed, 'total': total,
                        'completion': completed / total if total else None})
@@ -267,13 +281,25 @@ def heatmap(conn, user, now, day_count):
 
 
 def summary(conn, user, now):
-    rollover_overdue_tasks(conn, user, now)
+    from .main_phases import sync_main_phase
+    phase_ctx = sync_main_phase(conn, user, now)
+    if not phase_ctx['is_locked']:
+        rollover_overdue_tasks(conn, user, now)
     day = local_day(conn, user, now)
     row = conn.execute('SELECT count(*) AS total,coalesce(sum(completed),0) AS completed,coalesce(sum(revision),0) AS revisions,coalesce(max(updated_at),\'\') AS updated FROM daily_tasks WHERE user_id=? AND plan_date=? AND archived=0', (user, day)).fetchone()
-    return {'date': day, 'total': row['total'], 'completed': row['completed'], 'revision': f"{day}:{row['total']}:{row['completed']}:{row['revisions']}:{row['updated']}"}
+    return {
+        'date': day,
+        'total': row['total'],
+        'completed': row['completed'],
+        'phase_locked': phase_ctx['is_locked'],
+        'revision': f"{day}:{row['total']}:{row['completed']}:{row['revisions']}:{row['updated']}:{int(phase_ctx['is_locked'])}",
+    }
 
 
 def upsert(conn, user, payload, now):
+    from .main_phases import sync_main_phase
+    if sync_main_phase(conn, user, now)['is_locked']:
+        raise ReporterError('main_phase_locked', 409)
     source = source_name(payload.get('source', 'agent'))
     day = plan_day(payload.get('date'), default_plan_day(conn, user, now))
     entries = payload.get('tasks')
@@ -386,6 +412,9 @@ def authenticate(conn, key):
 
 
 def complete_task(conn, user, data, now, source='app'):
+    from .main_phases import sync_main_phase
+    if sync_main_phase(conn, user, now)['is_locked']:
+        raise ReporterError('main_phase_locked', 409)
     task_id = data.get('task_id')
     if type(task_id) is not int:
         raise ReporterError('task_id_required')
@@ -466,6 +495,9 @@ def _validate_subject_item(conn, user, subject_id, item_id):
 
 
 def create_manual_task(conn, user, data, now):
+    from .main_phases import sync_main_phase
+    if sync_main_phase(conn, user, now)['is_locked']:
+        raise ReporterError('main_phase_locked', 409)
     day = plan_day(data.get('date'), default_plan_day(conn, user, now))
     title = text(data.get('title'), 120, 'invalid_task_title', True)
     note = text(data.get('note', ''), 2000, 'invalid_task_note')
@@ -503,6 +535,9 @@ def create_manual_task(conn, user, data, now):
 
 
 def update_task(conn, user, task_id, data, now):
+    from .main_phases import sync_main_phase
+    if sync_main_phase(conn, user, now)['is_locked']:
+        raise ReporterError('main_phase_locked', 409)
     at = now.astimezone(timezone.utc).isoformat()
     conn.execute('BEGIN IMMEDIATE')
     try:

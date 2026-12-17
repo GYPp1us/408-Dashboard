@@ -133,24 +133,28 @@
     </form>`;
   }
   function paintOverview(){
+    const locked=Boolean(overview?.phase_locked||data().main_phase?.is_locked);
+    const addToggle=$('[data-home-add-toggle]');
+    if(addToggle)addToggle.hidden=locked;
     const addHost=$('[data-home-add-host]');
     if(addHost){
-      addHost.innerHTML=homeAdding?taskEditorForm('home',null,overview):'';
-      const toggle=$('[data-home-add-toggle]');
-      if(toggle)toggle.textContent=homeAdding?'收起':'＋ 添加';
+      addHost.innerHTML=!locked&&homeAdding?taskEditorForm('home',null,overview):'';
+      if(addToggle)addToggle.textContent=homeAdding?'收起':'＋ 添加';
     }
     const tomorrowBtn=$('[data-open-tomorrow-tasks]');
-    if(tomorrowBtn)tomorrowBtn.hidden=!overview?.after_close;
+    if(tomorrowBtn)tomorrowBtn.hidden=locked||!overview?.after_close;
     const host=$('[data-plan-overview]');if(!host||!overview)return;
     const scroll=host.scrollTop;
-    host.innerHTML=overview.tasks.map(task=>{
+    host.innerHTML=locked
+      ?'<p>主线已收官，未完成任务已自动归档；开启下一主线后可继续规划。</p>'
+      :(overview.tasks.map(task=>{
       const items=taskItems(task);
       const expected=taskMinutes(task,items.length===1?items[0]:null);
       const launchable=!task.completed&&items.length>0;
       const slideComplete=!task.completed?`<div class="app-task-complete-slider" data-slide-complete-task="${task.id}" data-slide-scope="home" data-swipe-ignore="1" role="group" aria-label="滑动完成 ${esc(task.title)}" ${overviewSaving?'aria-disabled="true"':''}><div class="app-task-slider-fill"></div><span class="app-task-slider-label">滑动完成</span><span class="app-task-slider-thumb" role="button" tabindex="0" aria-label="滑动完成 ${esc(task.title)}">→</span></div>`:'';
       const actions=(launchable||slideComplete)?`<div class="app-home-task-actions">${launchable?`<button type="button" class="ui-button ui-button--quiet app-task-launch" data-start-home-task="${task.id}" aria-expanded="${task.id===launchTaskId}">定时</button>`:''}${slideComplete}</div>`:'';
       return `<article class="app-home-task${task.completed?' is-complete':''}"><button type="button" class="app-task-complete" data-home-task="${task.id}" aria-label="${task.completed?'撤销完成':'标记完成'} ${esc(task.title)}" aria-pressed="${task.completed}" ${overviewSaving?'disabled':''}>${window.StatusIcons.completion(task.completed)}</button><div class="app-home-task-copy"><strong>${esc(task.title)}</strong><span>${duration(task.focus_seconds)}${expected?' · 预期 '+esc(minutes(expected)):''}</span></div>${actions}${launchable?taskLaunch(task,items):''}</article>`;
-    }).join('')||'<p>今天还没有任务。<button type="button" class="ui-button ui-button--quiet" data-home-add-toggle>手动添加</button> 或 <button type="button" class="ui-button ui-button--quiet" data-open-plan-integration>接入 Agent</button></p>';
+    }).join('')||'<p>今天还没有任务。<button type="button" class="ui-button ui-button--quiet" data-home-add-toggle>手动添加</button> 或 <button type="button" class="ui-button ui-button--quiet" data-open-plan-integration>接入 Agent</button></p>');
     bindCompleteSliders(host);
     host.scrollTop=scroll;
     const count=$('#app-home-plan [data-daily-plan-count]');count.textContent=`${overview.completed} / ${overview.total} 已完成`;

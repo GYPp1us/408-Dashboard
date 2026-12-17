@@ -79,6 +79,8 @@ def validate_rule(payload):
 
 
 def catalog(connection, user_id, now):
+    from .main_phases import sync_main_phase
+    phase_ctx = sync_main_phase(connection, user_id, now)
     day = account_now(connection, user_id, now).date().isoformat()
     rows = connection.execute("""SELECT r.*, c.accepted_at AS completed_at FROM checkin_rules r
         LEFT JOIN checkin_records c ON c.rule_id=r.id AND c.user_id=r.user_id AND c.local_day=?
@@ -99,19 +101,29 @@ def catalog(connection, user_id, now):
         item["nfc_enabled"] = bool(item.get("nfc_enabled"))
         item["nfc_tags"] = tags_by_rule.get(item["id"], [])
         items.append(item)
-    return {"date": day, "timezone": get_settings(connection, user_id).get("timezone", "Asia/Shanghai"),
-            "checkin_items": items}
+    return {
+        "date": day,
+        "timezone": get_settings(connection, user_id).get("timezone", "Asia/Shanghai"),
+        "checkin_items": items,
+        "phase_locked": phase_ctx["is_locked"],
+        "frozen_end_date": phase_ctx["frozen_end_date"],
+    }
 
 
-def heatmap(connection, user_id, now, day_count):
-    first = now.date() - timedelta(days=day_count - 1)
+def heatmap(connection, user_id, now, day_count, dates=None):
+    if dates is not None:
+        day_keys = [d.isoformat() for d in dates]
+        first_iso = day_keys[0] if day_keys else now.date().isoformat()
+    else:
+        first = now.date() - timedelta(days=day_count - 1)
+        day_keys = [(first + timedelta(days=index)).isoformat() for index in range(day_count)]
+        first_iso = first.isoformat()
     rules = connection.execute("SELECT id,created_day,archived_day FROM checkin_rules WHERE user_id=?", (user_id,)).fetchall()
     completed = {}
-    for row in connection.execute("SELECT local_day,rule_id FROM checkin_records WHERE user_id=? AND local_day>=?", (user_id, first.isoformat())):
+    for row in connection.execute("SELECT local_day,rule_id FROM checkin_records WHERE user_id=? AND local_day>=?", (user_id, first_iso)):
         completed.setdefault(row["local_day"], set()).add(row["rule_id"])
     result = []
-    for index in range(day_count):
-        day = (first + timedelta(days=index)).isoformat()
+    for day in day_keys:
         done = completed.get(day, set())
         # Archived tasks leave future targets; saved accomplishments stay visible.
         eligible = {r["id"] for r in rules if r["created_day"] <= day and (not r["archived_day"] or day < r["archived_day"])} | done
@@ -168,6 +180,9 @@ def island_context(connection, user_id, now, sessions):
 
 
 def apply_frame(connection, user_id, payload, now, *, via_nfc=False):
+    from .main_phases import sync_main_phase
+    if sync_main_phase(connection, user_id, now)["is_locked"]:
+        raise ReporterError("main_phase_locked", 409)
     source = payload.get("source", "app")
     if not isinstance(source, str) or not SOURCE_PATTERN.fullmatch(source):
         raise ReporterError("invalid_source")
@@ -429,6 +444,9 @@ def register_checkins(app):
             values = validate_rule(payload())
             user = current_user_id()
             now = current_time("UTC")
+            from .main_phases import sync_main_phase
+            if sync_main_phase(conn, user, now)["is_locked"]:
+                raise ReporterError("main_phase_locked", 409)
             conn.execute("BEGIN IMMEDIATE")
             if conn.execute("SELECT count(*) FROM checkin_rules WHERE user_id=? AND archived_at IS NULL", (user,)).fetchone()[0] >= 50:
                 raise ReporterError("too_many_checkin_items", 409)
@@ -487,7 +505,12 @@ def register_checkins(app):
     @user_required
     def checkin_nfc_tap():
         def handle(conn):
-            result, error = tap_nfc_tag(conn, current_user_id(), payload(), current_time("UTC"))
+            user = current_user_id()
+            now = current_time("UTC")
+            from .main_phases import sync_main_phase
+            if sync_main_phase(conn, user, now)["is_locked"]:
+                return jsonify(ok=False, error="main_phase_locked", message="主线已收官，打卡已归档锁定"), 409
+            result, error = tap_nfc_tag(conn, user, payload(), now)
             if error is not None:
                 body, status = error
                 return jsonify(body), status

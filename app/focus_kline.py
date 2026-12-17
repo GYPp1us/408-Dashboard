@@ -847,6 +847,7 @@ def build_focus_klines(
     exchange_at: datetime | None = None,
     exchange_parameters: ExchangeParameters | None = None,
     end_date: date | str | None = None,
+    excluded_ranges: Sequence[tuple[date, date]] = (),
 ) -> list[dict[str, Any]]:
     """Build a complete chronological daily OHLC series from aggregated data.
 
@@ -868,9 +869,18 @@ def build_focus_klines(
     normalized_segments: dict[str, Sequence[tuple[datetime, datetime]]] = {
         _date_key(key): value for key, value in (daily_segments or {}).items()
     }
-    first_key = min(normalized_seconds or {current.date().isoformat()})
-    first_day = date.fromisoformat(first_key)
+    def _is_excluded(day_val: date) -> bool:
+        return bool(excluded_ranges) and any(start <= day_val <= end for start, end in excluded_ranges)
+
+    active_keys = [
+        key for key in normalized_seconds
+        if not _is_excluded(date.fromisoformat(key))
+    ]
     last_day = min(current.date(), date.fromisoformat(_date_key(end_date))) if end_date is not None else current.date()
+    while last_day > date(1970, 1, 1) and _is_excluded(last_day):
+        last_day -= timedelta(days=1)
+    first_key = min(active_keys or [last_day.isoformat()])
+    first_day = date.fromisoformat(first_key)
     if first_day > last_day:
         first_day = last_day
     result: list[dict[str, Any]] = []
@@ -878,6 +888,9 @@ def build_focus_klines(
 
     day = first_day
     while day <= last_day:
+        if _is_excluded(day):
+            day += timedelta(days=1)
+            continue
         key = day.isoformat()
         segments = list(normalized_segments.get(key, ()))
         windows = trading_session_windows(day, normalized_sessions, target_zone=target_zone)
@@ -1247,6 +1260,8 @@ def build_cached_focus_klines(
     trading_sessions: Sequence[Sequence[str | time] | Mapping[str, Any]] | None = None,
     intraday_date: date | str | None = None,
     commit: bool = True,
+    end_date: date | str | None = None,
+    excluded_ranges: Sequence[tuple[date, date]] = (),
 ) -> list[dict[str, Any]]:
     """Reuse a validated settled prefix and rebuild only its changed suffix.
 
@@ -1269,7 +1284,18 @@ def build_cached_focus_klines(
     user_id = int(user_id)
     target_zone = _zone(timezone_name)
     current = _coerce_now(now, target_zone)
+    def _is_excluded_day(day_val: date) -> bool:
+        return bool(excluded_ranges) and any(start <= day_val <= end for start, end in excluded_ranges)
+
     today = current.date()
+    if end_date is not None:
+        capped = date.fromisoformat(_date_key(end_date))
+        if capped < today:
+            today = capped
+            current = _day_start(today + timedelta(days=1), target_zone) - timedelta(microseconds=1)
+    while today > date(1970, 1, 1) and _is_excluded_day(today):
+        today -= timedelta(days=1)
+        current = _day_start(today + timedelta(days=1), target_zone) - timedelta(microseconds=1)
     today_key = today.isoformat()
     config = _as_parameters(parameters)
     sessions = normalize_trading_sessions(trading_sessions)
@@ -1282,11 +1308,15 @@ def build_cached_focus_klines(
         ensure_focus_kline_schema(connection)
         segments = _load_effective_segments(connection, user_id, current, target_zone)
         seconds_by_day, segments_by_day = group_focus_segments_by_day(segments)
+        if excluded_ranges:
+            seconds_by_day = {k: v for k, v in seconds_by_day.items() if not _is_excluded_day(date.fromisoformat(k))}
+            segments_by_day = {k: v for k, v in segments_by_day.items() if not _is_excluded_day(date.fromisoformat(k))}
         decisions = challenge_decisions(connection, user_id)
         policy = limit_policy(decisions)
         if decisions:
-            first_policy_day = _coerce_datetime(decisions[0]["changed_at"], target_zone).date().isoformat()
-            seconds_by_day.setdefault(first_policy_day, 0)
+            first_policy_day = _coerce_datetime(decisions[0]["changed_at"], target_zone).date()
+            if first_policy_day <= today and not _is_excluded_day(first_policy_day):
+                seconds_by_day.setdefault(first_policy_day.isoformat(), 0)
         first_key = min(min(seconds_by_day or {today_key}), today_key)
         dynamics_at = dynamics_effective_at(connection)
         exchange_at = exchange_effective_at(connection)
@@ -1301,6 +1331,9 @@ def build_cached_focus_klines(
         dirty_day = None
         day = date.fromisoformat(first_key)
         while day < today:
+            if _is_excluded_day(day):
+                day += timedelta(days=1)
+                continue
             key = day.isoformat()
             windows = trading_session_windows(day, sessions, target_zone=target_zone)
             day_end = _day_start(day + timedelta(days=1), target_zone) - timedelta(microseconds=1)
@@ -1343,12 +1376,19 @@ def build_cached_focus_klines(
                 dirty_day = day
             day += timedelta(days=1)
 
-        # Source deletion, a timezone change, or an earlier `now` can shrink
-        # the series. Remove only rows outside its finalized date range.
-        if any(row["trading_date"] < first_key or row["trading_date"] >= today_key for row in stored):
-            connection.execute(
-                "DELETE FROM focus_klines WHERE user_id=? AND (trading_date<? OR trading_date>=?)",
-                (user_id, first_key, today_key),
+        # Source deletion, a timezone change, off-season gaps, or an earlier `now`
+        # can shrink the series. Remove only rows outside its finalized active dates.
+        stale_dates = [
+            row["trading_date"]
+            for row in stored
+            if row["trading_date"] < first_key
+            or row["trading_date"] >= today_key
+            or _is_excluded_day(date.fromisoformat(row["trading_date"]))
+        ]
+        if stale_dates:
+            connection.executemany(
+                "DELETE FROM focus_klines WHERE user_id=? AND trading_date=?",
+                [(user_id, d) for d in stale_dates],
             )
         if dirty_day is not None:
             dirty_key = dirty_day.isoformat()
@@ -1361,6 +1401,7 @@ def build_cached_focus_klines(
                 initial_price=previous_close, trading_sessions=sessions, policy=policy,
                 dynamics_at=dynamics_at, end_date=today - timedelta(days=1),
                 exchange_at=exchange_at, exchange_parameters=exchange_config,
+                excluded_ranges=excluded_ranges,
             )
             columns = (*_CACHE_CONTENT_FIELDS, "content_fingerprint")
             update_columns = [field for field in columns if field not in {"user_id", "trading_date"}]
@@ -1386,7 +1427,8 @@ def build_cached_focus_klines(
                 writes.append(tuple(row[field] for field in columns))
                 prefix.append(row)
             connection.executemany(query, writes)
-            previous_close = suffix[-1]["close"]
+            if suffix:
+                previous_close = suffix[-1]["close"]
         connection.execute("RELEASE SAVEPOINT focus_history_cache")
         savepoint_active = False
         if owned_transaction and commit:
@@ -1524,6 +1566,9 @@ def build_live_focus_kline(
     timezone_name: str = DEFAULT_TIMEZONE,
     parameters: FocusKlineParameters | Mapping[str, Any] | None = None,
     trading_sessions: Sequence[Sequence[str | time] | Mapping[str, Any]] | None = None,
+    end_date: date | str | None = None,
+    excluded_ranges: Sequence[tuple[date, date]] = (),
+    phase_locked: bool = False,
 ) -> dict[str, Any]:
     """Return today's minute path and a bounded, client-interpolated quote.
 
@@ -1555,10 +1600,43 @@ def build_live_focus_kline(
         }
     rows = build_cached_focus_klines(
         connection, int(user_id), now=current, timezone_name=timezone_name,
-        parameters=config, trading_sessions=sessions, intraday_date=today,
+        parameters=config, trading_sessions=sessions,
+        intraday_date="latest_available" if phase_locked else today,
+        end_date=end_date,
+        excluded_ranges=excluded_ranges,
     )
     latest = rows[-1]
     path = latest["intraday"]
+    if phase_locked:
+        frozen_day = _date_key(end_date) if end_date is not None else latest["date"]
+        return {
+            "challenge": challenge,
+            "generated_at": current.isoformat(),
+            "updated_at": current.isoformat(),
+            "intraday_date": latest["date"],
+            "intraday": path,
+            "index": {"current": latest["close"]},
+            "previous_close": latest["previous_close"],
+            "limit_down": latest["limit_down"],
+            "limit_up": latest["limit_up"],
+            "today_focus_seconds": latest["focus_seconds"],
+            "today": {key: latest[key] for key in ("date", "open", "high", "low", "close", "trading_sessions")},
+            "market_active": False,
+            "market_status": "phase_locked",
+            "phase_locked": True,
+            "frozen_end_date": frozen_day,
+            "status": "rest",
+            "focus_state": "rest",
+            "is_focusing": False,
+            "is_paused": False,
+            "live_tick": {
+                "value_at": latest["close"],
+                "timestamp": current.isoformat(),
+                "per_second": 0.0,
+                "active": False,
+            },
+            "model_version": MODEL_VERSION,
+        }
     market_active = any(window["start"] <= current < window["end"] for window in trading_session_windows(today, sessions, target_zone=current.tzinfo))
     focus = current_focus_state(connection, int(user_id))
     exchange=latest.get('exchange')

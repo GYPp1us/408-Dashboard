@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 import re
 
@@ -30,6 +30,14 @@ from .focus_exchange import ExchangeParameters, MODEL as EXCHANGE_MODEL
 from .focus_challenge import account_now, challenge_decisions, challenge_payload, set_challenge
 from .daily_tasks import catalog as daily_task_catalog, heatmap as daily_task_heatmap, summary as daily_task_summary
 from .daily_task_push import enqueue as enqueue_daily_task_push, cancel_settlement as cancel_daily_task_push
+from .main_phases import (
+    active_heatmap_dates,
+    exam_payload_from_phase,
+    public_phase_context,
+    register_main_phases,
+    sync_active_phase_from_settings,
+    sync_main_phase,
+)
 from .services import aggregate_focus_heatmap, aggregate_focus_investment, calculate_window, current_time, focus_leaderboard, score_metrics, seconds_until_exam, summarize_today_focus
 from .settlement_report import build_settlement_report
 from .blockcolc_friends import SELECTION_KEY
@@ -275,6 +283,10 @@ def _focus_kline_payload(
     current = now or _now(timezone_name)
     parameters = _focus_kline_parameters(settings)
     decisions = challenge_decisions(connection, user_id)
+    phase_ctx = sync_main_phase(connection, int(user_id), current) if user_id is not None else None
+    is_locked = bool(phase_ctx and phase_ctx["is_locked"])
+    frozen_end_date = phase_ctx["frozen_end_date"] if is_locked and phase_ctx else None
+    excluded_ranges = phase_ctx["excluded_ranges"] if phase_ctx else ()
     if user_id is None:
         candles = []
     else:
@@ -287,6 +299,8 @@ def _focus_kline_payload(
             trading_sessions=trading_sessions_from_settings(settings),
             intraday_date=intraday_date or "latest_available",
             commit=not connection.in_transaction,
+            end_date=frozen_end_date,
+            excluded_ranges=excluded_ranges,
         )
     latest = candles[-1] if candles else None
     selected_intraday = next((row for row in candles if row["date"] == intraday_date), None) if intraday_date else None
@@ -327,6 +341,9 @@ def _focus_kline_payload(
         "is_paused": focus["is_paused"],
         "limit_down": latest["limit_down"] if latest else INITIAL_INDEX * (1 - LIMIT_RETURN),
         "limit_up": latest["limit_up"] if latest else INITIAL_INDEX * (1 + LIMIT_RETURN),
+        "phase_locked": is_locked,
+        "frozen_end_date": frozen_end_date,
+        "market_status": "phase_locked" if is_locked else (latest["status"] if latest else "pre_open"),
         "updated_at": current.isoformat(),
         "latest": compact_latest,
         "current": compact_latest,
@@ -511,11 +528,17 @@ def register_routes(app):
             viewer_id = _viewer_user_id(connection)
             settings = get_settings(connection, viewer_id)
             timezone_name = settings.get("timezone", "Asia/Shanghai")
+            current = _now(timezone_name)
+            phase_ctx = sync_main_phase(connection, viewer_id, current) if viewer_id is not None else None
+            is_locked = bool(phase_ctx and phase_ctx["is_locked"])
             return jsonify(build_live_focus_kline(
                 connection, viewer_id,
-                now=_now(timezone_name), timezone_name=timezone_name,
+                now=current, timezone_name=timezone_name,
                 parameters=_focus_kline_parameters(settings),
                 trading_sessions=trading_sessions_from_settings(settings),
+                end_date=phase_ctx["frozen_end_date"] if is_locked and phase_ctx else None,
+                excluded_ranges=phase_ctx["excluded_ranges"] if phase_ctx else (),
+                phase_locked=is_locked,
             ))
         finally:
             connection.close()
@@ -532,6 +555,8 @@ def register_routes(app):
             timezone_name = settings.get("timezone", "Asia/Shanghai")
             current = _now(timezone_name)
             if request.method == "PATCH":
+                if sync_main_phase(connection, user_id, current)["is_locked"]:
+                    return jsonify(error="main_phase_locked"), 409
                 payload = request.get_json(silent=True)
                 if not isinstance(payload, dict) or set(payload) != {"enabled"} or type(payload["enabled"]) is not bool:
                     return jsonify(error="invalid_challenge_enabled"), 400
@@ -663,6 +688,7 @@ def register_routes(app):
         now = _now(settings.get("timezone", "Asia/Shanghai"))
         try:
             release_expired_focus_locks(connection, now, commit=True)
+            phase_ctx = sync_main_phase(connection, viewer_id, now)
             windows = {
                 "morning": calculate_window(now, settings["morning_start"], settings["lunch_start"]),
                 "library": calculate_window(now, settings["library_open"], settings["library_close"]),
@@ -673,18 +699,35 @@ def register_routes(app):
             daily_settlement = _settlement_for_viewer(get_daily_settlement(connection, viewer_id, settlement_date))
             focus_sessions = _focus_sessions(connection, now, pauses, viewer_id)
             sessions = [(start, end) for _, start, end in focus_sessions]
-            focus_heat = aggregate_focus_heatmap(sessions, now)
             own_dashboard = viewer_id is not None and viewer_id == current_user_id() and not is_guest()
+            effective_end_day = (
+                date.fromisoformat(phase_ctx["frozen_end_date"])
+                if phase_ctx["is_locked"] and phase_ctx["frozen_end_date"]
+                else now.date()
+            )
+            excluded_ranges = phase_ctx["excluded_ranges"]
+            local_session_starts = [
+                start.astimezone(now.tzinfo).date()
+                for start, end in sessions
+                if end > start and start.astimezone(now.tzinfo).date() <= effective_end_day
+            ]
             first_checkin = connection.execute("SELECT min(created_day) FROM checkin_rules WHERE user_id=?", (viewer_id,)).fetchone()[0]
             first_task = connection.execute(
-                "SELECT min(plan_date) FROM daily_tasks WHERE user_id=? AND archived=0 AND plan_date BETWEEN ? AND ?",
-                (viewer_id, (now.date() - timedelta(days=365)).isoformat(), settlement_date),
+                "SELECT min(plan_date) FROM daily_tasks WHERE user_id=? AND (archived=0 OR archived_phase_id IS NOT NULL) AND plan_date BETWEEN ? AND ?",
+                (viewer_id, (effective_end_day - timedelta(days=365)).isoformat(), effective_end_day.isoformat()),
             ).fetchone()[0] if own_dashboard else None
-            first_auxiliary_day = min(filter(None, (first_checkin, first_task)), default=None)
-            if first_auxiliary_day:
-                auxiliary_days = (now.date() - datetime.fromisoformat(first_auxiliary_day).date()).days + 1
-                if auxiliary_days > len(focus_heat):
-                    focus_heat = [[0] * 12 for _ in range(auxiliary_days - len(focus_heat))] + focus_heat
+            auxiliary_dates = []
+            for raw_day in (first_checkin, first_task):
+                if raw_day:
+                    try:
+                        parsed_day = date.fromisoformat(str(raw_day)[:10])
+                        if parsed_day <= effective_end_day:
+                            auxiliary_dates.append(parsed_day)
+                    except ValueError:
+                        pass
+            candidate_first = min(local_session_starts + auxiliary_dates, default=effective_end_day)
+            heatmap_dates = active_heatmap_dates(candidate_first, effective_end_day, excluded_ranges, min_columns=25)
+            focus_heat = aggregate_focus_heatmap(sessions, now, dates=heatmap_dates)
             today_rows = _today_focus_rows(connection, now, pauses, viewer_id)
             today_focus = summarize_today_focus(sessions, now)
             today_focus["count"] = len(today_rows)
@@ -713,13 +756,15 @@ def register_routes(app):
                 "island_context": island_context(connection, viewer_id, now, trading_sessions_from_settings(settings))
                     if viewer_id is not None and not is_guest() and viewer_id == current_user_id() else None,
                 "preferences": _ui_preferences(settings, viewer_id),
-                "exam": {"date": settings["exam_date"], "remaining_seconds": seconds_until_exam(now, settings["exam_date"])},
+                "exam": exam_payload_from_phase(phase_ctx, settings, now),
+                "main_phase": public_phase_context(phase_ctx, viewer_is_owner=own_dashboard),
                 "today_focus": today_focus,
                 "focus_investment": aggregate_focus_investment(focus_sessions, now),
                 "focus_leaderboard": focus_leaderboard(focus_sessions, now),
                 "daily_settlement": daily_settlement,
                 "can_settle_today": bool(
                     not is_guest()
+                    and not phase_ctx["is_locked"]
                     and daily_settlement is None
                 ),
                 "windows": windows,
@@ -733,8 +778,9 @@ def register_routes(app):
                 "subjects": list_subjects(connection, viewer_id) if viewer_id is not None else [],
                 "focus_messages": get_focus_messages(connection, viewer_id),
                 "heatmap": focus_heat,
-                "checkin_heatmap": checkin_heatmap(connection, viewer_id, now, len(focus_heat)),
-                "daily_task_heatmap": daily_task_heatmap(connection, viewer_id, now, len(focus_heat)) if own_dashboard else [],
+                "heatmap_dates": [d.isoformat() for d in heatmap_dates],
+                "checkin_heatmap": checkin_heatmap(connection, viewer_id, now, len(focus_heat), dates=heatmap_dates),
+                "daily_task_heatmap": daily_task_heatmap(connection, viewer_id, now, len(focus_heat), dates=heatmap_dates) if own_dashboard else [],
                 "heatmap_visible_hours": heatmap_visible_hours,
                 "scores": scores,
                 "score_history": score_history,
@@ -944,6 +990,9 @@ def register_routes(app):
             settings = get_settings(connection, user_id)
             now = _now(settings.get("timezone", "Asia/Shanghai"))
             settlement_date = now.date().isoformat()
+            if sync_main_phase(connection, user_id, now)["is_locked"]:
+                connection.rollback()
+                return jsonify(error="main_phase_locked"), 409
             # A delayed retry for yesterday must return yesterday's immutable
             # report without ending a new session or settling another day.
             existing = get_daily_settlement(connection, user_id, expected_date or settlement_date)
@@ -1440,6 +1489,18 @@ def register_routes(app):
                         "INSERT INTO user_settings(user_id, key, value) VALUES (?, ?, ?) ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value",
                         (current_user_id(), key, value),
                     )
+                if "exam_date" in updates or "phase_name" in payload:
+                    try:
+                        sync_active_phase_from_settings(
+                            connection,
+                            current_user_id(),
+                            exam_date=updates.get("exam_date"),
+                            phase_name=payload.get("phase_name") if "phase_name" in payload else None,
+                            now=_now("UTC"),
+                        )
+                    except ReporterError as error:
+                        connection.rollback()
+                        return jsonify(error=error.code), error.status
                 connection.commit()
                 # Display preferences do not affect the derived index. Only
                 # refresh when a schedule, timezone or model parameter changed.
@@ -1448,8 +1509,14 @@ def register_routes(app):
                 if index_source_keys.intersection(changed_keys):
                     _refresh_focus_kline(connection, current_user_id())
             user_id = current_user_id()
+            phase_ctx = sync_main_phase(connection, user_id, _now("UTC"))
+            settings_data = get_settings(connection, user_id)
+            active_or_ended = phase_ctx["active_phase"] or phase_ctx["ended_phase"]
+            if active_or_ended:
+                settings_data["phase_name"] = active_or_ended["name"]
             return jsonify(
-                settings=get_settings(connection, user_id),
+                settings=settings_data,
+                main_phase=public_phase_context(phase_ctx, viewer_is_owner=True),
                 focus_items=list_focus_items(connection, user_id),
                 focus_modes=list_focus_modes(connection, user_id),
                 subjects=list_subjects(connection, user_id),
@@ -1656,3 +1723,5 @@ def register_routes(app):
             return jsonify(plans=list_plans(connection, current_user_id()))
         finally:
             connection.close()
+
+    register_main_phases(app, _viewer_user_id, now_provider=_now)

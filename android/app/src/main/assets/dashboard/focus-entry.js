@@ -120,11 +120,15 @@
   }
   function renderRules(){
     const host=$('#checkin-list');if(!host)return;
-    const context=`${document.body.dataset.viewerId}:${String(hooks.data?.()?.now||'').slice(0,10)}`;
+    const locked=Boolean(hooks.data?.()?.main_phase?.is_locked);
+    const addBtn=$('#checkin-add');if(addBtn)addBtn.hidden=locked;
+    const context=`${document.body.dataset.viewerId}:${String(hooks.data?.()?.now||'').slice(0,10)}:${locked}`;
     if(context!==feedbackContext){feedback.clear();feedbackContext=context;}
-    const sig=JSON.stringify(rules.map(({completed_at,...rule})=>rule));if(host.dataset.signature===sig){bindRules(host);return;}host.dataset.signature=sig;
+    const sig=JSON.stringify([locked,rules.map(({completed_at,...rule})=>rule)]);if(host.dataset.signature===sig){bindRules(host);return;}host.dataset.signature=sig;
     host.querySelectorAll('.checkin-launch').forEach(track=>hooks.dispose?.(track));
-    host.innerHTML=rules.length?rules.map(rule=>`<div class="checkin-row"><div class="drag-launch checkin-launch" data-checkin="${rule.id}" role="group" aria-live="polite"><div class="drag-fill"></div><span class="drag-label"></span><span class="drag-thumb" role="button" tabindex="0">→</span></div><button type="button" class="ui-button ui-button--quiet" data-edit-checkin="${rule.id}">编辑</button></div>`).join(''):'<p class="entry-status">每天每项一次；可按需启用时间段、地理位置或 NFC 实体卡验证。</p>';
+    host.innerHTML=locked
+      ?'<p class="entry-status">主线已收官，原打卡规则已归档；开启下一主线时可一键复用（含 NFC 贴纸绑定）。</p>'
+      :(rules.length?rules.map(rule=>`<div class="checkin-row"><div class="drag-launch checkin-launch" data-checkin="${rule.id}" role="group" aria-live="polite"><div class="drag-fill"></div><span class="drag-label"></span><span class="drag-thumb" role="button" tabindex="0">→</span></div><button type="button" class="ui-button ui-button--quiet" data-edit-checkin="${rule.id}">编辑</button></div>`).join(''):'<p class="entry-status">每天每项一次；可按需启用时间段、地理位置或 NFC 实体卡验证。</p>');
     bindRules(host);
     host.querySelectorAll('[data-edit-checkin]').forEach(button=>button.onclick=()=>editRule(rules.find(r=>r.id===Number(button.dataset.editCheckin))));
   }

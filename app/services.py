@@ -44,7 +44,35 @@ def seconds_until_exam(now: datetime, exam_date: str) -> int:
     return max(0, int((exam_at - now).total_seconds()))
 
 
-def aggregate_focus_heatmap(sessions: Iterable[tuple[datetime, datetime]], now: datetime) -> list[list[int]]:
+def aggregate_focus_heatmap(
+    sessions: Iterable[tuple[datetime, datetime]],
+    now: datetime,
+    dates: list | None = None,
+) -> list[list[int]]:
+    if dates is not None:
+        if not dates:
+            return []
+        date_index = {d: i for i, d in enumerate(dates)}
+        first_day = datetime.combine(dates[0], datetime.min.time(), tzinfo=now.tzinfo)
+        cutoff = min(now, datetime.combine(dates[-1] + timedelta(days=1), datetime.min.time(), tzinfo=now.tzinfo))
+        heatmap = [[0 for _ in range(12)] for _ in range(len(dates))]
+        for start, end in sessions:
+            if end <= start:
+                continue
+            local_start = start.astimezone(now.tzinfo)
+            local_end = min(end.astimezone(now.tzinfo), cutoff)
+            if local_end <= local_start:
+                continue
+            cursor = max(local_start, first_day)
+            while cursor < local_end:
+                bucket_start = cursor.replace(hour=(cursor.hour // 2) * 2, minute=0, second=0, microsecond=0)
+                segment_end = min(bucket_start + timedelta(hours=2), local_end)
+                day_index = date_index.get(cursor.date())
+                if day_index is not None:
+                    heatmap[day_index][cursor.hour // 2] += int((segment_end - cursor).total_seconds() // 60)
+                cursor = segment_end
+        return heatmap
+
     local_sessions = [
         (start.astimezone(now.tzinfo), min(end.astimezone(now.tzinfo), now))
         for start, end in sessions

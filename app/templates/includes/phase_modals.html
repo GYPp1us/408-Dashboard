@@ -1,0 +1,54 @@
+{% if not is_guest %}
+<dialog id="phase-register-modal" class="confirm-dialog phase-register-dialog" aria-labelledby="phase-register-title">
+  <div class="confirm-dialog-head">
+    <span class="confirm-dialog-mark" aria-hidden="true">启</span>
+    <div>
+      <h2 id="phase-register-title">开启下一主线阶段</h2>
+      <p id="phase-register-subtitle">注册新倒计时后将解锁专注指数与热度图，并自动跳过休赛期无缝续接。</p>
+    </div>
+  </div>
+  <form id="phase-register-form" class="phase-register-form">
+    <label class="phase-field">
+      <span>主线名称</span>
+      <input id="phase-register-name" name="name" type="text" maxlength="32" required placeholder="例如：考研复试、毕业设计、秋招冲刺">
+    </label>
+    <div class="phase-name-presets" role="group" aria-label="常用主线名称">
+      <button type="button" class="ui-button ui-button--quiet ui-button--sm" data-phase-preset="考研复试">考研复试</button>
+      <button type="button" class="ui-button ui-button--quiet ui-button--sm" data-phase-preset="毕业设计">毕业设计</button>
+      <button type="button" class="ui-button ui-button--quiet ui-button--sm" data-phase-preset="春招冲刺">春招冲刺</button>
+      <button type="button" class="ui-button ui-button--quiet ui-button--sm" data-phase-preset="英语六级">英语六级</button>
+    </div>
+    <label class="phase-field">
+      <span>目标日期（倒计时归零日）</span>
+      <input id="phase-register-date" name="target_date" type="date" required>
+    </label>
+    <div class="phase-date-preview">
+      <span>预计阶段周期</span>
+      <strong id="phase-register-days">请选择未来日期</strong>
+    </div>
+    <section id="phase-reuse-checkins" class="phase-reuse-checkins" hidden>
+      <div class="phase-reuse-head">
+        <span>一键复用上一阶段打卡规则</span>
+        <small>原有 NFC 贴纸绑定将自动继承</small>
+      </div>
+      <div id="phase-reuse-checkin-list" class="phase-reuse-list"></div>
+    </section>
+    <p id="phase-register-error" class="phase-form-error" role="alert" hidden></p>
+    <div class="confirm-dialog-actions">
+      <button id="phase-register-cancel" class="ui-button ui-button--quiet" type="button">取消</button>
+      <button id="phase-register-submit" class="ui-button ui-button--primary" type="submit">开启新主线</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
+
+<dialog id="phase-history-modal" class="phase-history-dialog" aria-labelledby="phase-history-title">
+  <div class="phase-history-head">
+    <div>
+      <span class="phase-kicker">MAIN PHASE ARCHIVE</span>
+      <h2 id="phase-history-title">历史主线结算档案</h2>
+    </div>
+    <button id="phase-history-close" class="ui-button ui-button--quiet ui-button--icon modal-close" type="button" aria-label="关闭">×</button>
+  </div>
+  <div id="phase-history-body" class="phase-history-body"></div>
+</dialog>

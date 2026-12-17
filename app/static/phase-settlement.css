@@ -1,0 +1,588 @@
+/* Main-phase lifecycle banner, settlement showcase page, and phase registration modal. */
+
+.exam-countdown {
+  appearance: none;
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.exam-countdown:hover {
+  background: color-mix(in srgb, var(--accent-soft) 55%, transparent);
+}
+.exam-countdown.is-ended strong {
+  color: var(--accent-deep);
+}
+.exam-countdown.is-ended span {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* Off-season mode switching on the home dashboard */
+body.page-home.is-phase-offseason:not(.is-phase-peek) .time-grid,
+body.page-home.is-phase-offseason:not(.is-phase-peek) .dashboard-grid,
+body.page-home.is-phase-offseason:not(.is-phase-peek) #app-home-plan {
+  display: none !important;
+}
+body.page-home.is-phase-offseason:not(.is-phase-peek) #phase-settlement-view {
+  display: block;
+}
+body.page-home.is-phase-offseason.is-phase-peek #phase-frozen-banner {
+  display: flex;
+}
+body.page-home.is-phase-offseason.is-phase-peek #phase-settlement-view {
+  display: none !important;
+}
+
+/* Frozen console peek banner */
+.phase-frozen-banner {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 10px 16px;
+  border: 1px solid var(--accent-border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent-soft) 68%, var(--surface));
+}
+.phase-frozen-banner-copy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.phase-frozen-banner-copy p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink);
+}
+.phase-frozen-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.phase-lock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border);
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  color: var(--accent-deep);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+}
+.phase-lock-pill.is-active {
+  border-color: color-mix(in srgb, var(--score-positive, #3d8b6c) 45%, transparent);
+  background: color-mix(in srgb, var(--score-positive, #3d8b6c) 12%, var(--surface));
+  color: var(--score-positive, #3d8b6c);
+}
+
+/* Main phase settlement showcase page */
+.phase-settlement {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 4px 0 28px;
+}
+.phase-settlement-host {
+  display: grid;
+  gap: 14px;
+}
+
+.phase-hero {
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  gap: 16px;
+  padding: 24px 26px;
+  border: 1px solid var(--accent-border);
+  border-radius: 12px;
+  background:
+    radial-gradient(circle at 92% 12%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 46%),
+    linear-gradient(135deg, color-mix(in srgb, var(--accent-soft) 52%, var(--surface)), var(--surface) 64%);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.06);
+}
+.phase-hero-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.phase-hero-title-wrap {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.phase-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  color: var(--accent-deep);
+}
+.phase-hero h1 {
+  margin: 0;
+  font-size: clamp(24px, 3vw, 34px);
+  line-height: 1.15;
+  letter-spacing: -0.4px;
+  color: var(--ink);
+}
+.phase-hero-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.phase-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.phase-hero-actions .ui-button {
+  min-height: 38px;
+  padding: 8px 16px;
+  font-weight: 600;
+}
+
+.phase-switcher {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+}
+.phase-switcher-label {
+  font-size: 11px;
+  color: var(--muted);
+}
+.phase-switch-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+}
+.phase-switch-pill.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+  font-weight: 700;
+}
+
+.phase-status-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+.phase-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  color: var(--ink);
+  font-size: 12px;
+}
+.phase-status-chip i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* KPI strip */
+.phase-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+}
+.phase-kpi {
+  display: grid;
+  gap: 4px;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.phase-kpi span {
+  font-size: 11px;
+  color: var(--muted);
+  letter-spacing: 0.2px;
+}
+.phase-kpi strong {
+  font-size: 24px;
+  line-height: 1.18;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.phase-kpi small {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.phase-kpi strong.is-rise,
+.phase-kpi small.is-rise,
+.phase-delta.is-rise {
+  color: var(--index-rise, #d66c58);
+}
+.phase-kpi strong.is-fall,
+.phase-kpi small.is-fall,
+.phase-delta.is-fall {
+  color: var(--index-fall, #4d8a73);
+}
+
+/* Two-column editorial middle row */
+.phase-main-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 14px;
+}
+.phase-card {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.phase-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.phase-card-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.phase-card-head span {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Index curve SVG */
+.phase-curve-wrap {
+  display: grid;
+  gap: 10px;
+}
+.phase-curve-svg {
+  width: 100%;
+  height: 188px;
+  display: block;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--paper) 65%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+}
+.phase-curve-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.phase-curve-stats div {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--paper) 65%, transparent);
+}
+.phase-curve-stats span {
+  font-size: 10px;
+  color: var(--muted);
+}
+.phase-curve-stats b {
+  font-size: 13px;
+  color: var(--ink);
+}
+.phase-curve-stats small {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+/* Subject breakdown bars */
+.phase-subject-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 11px;
+}
+.phase-subject-item {
+  display: grid;
+  gap: 5px;
+}
+.phase-subject-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+}
+.phase-subject-row strong {
+  font-weight: 600;
+  color: var(--ink);
+}
+.phase-subject-row span {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.phase-bar-track {
+  height: 7px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--line) 80%, transparent);
+  overflow: hidden;
+}
+.phase-bar-track i {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--accent);
+}
+
+/* Bottom 3-column milestone row */
+.phase-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.phase-big-ratio {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.phase-big-ratio strong {
+  font-size: 28px;
+  line-height: 1.1;
+  color: var(--ink);
+}
+.phase-big-ratio span {
+  font-size: 13px;
+  color: var(--muted);
+}
+.phase-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.phase-mini-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 7px;
+}
+.phase-mini-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--paper) 65%, transparent);
+  font-size: 12px;
+}
+.phase-mini-list li b {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.phase-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+/* Settings phase controls */
+.settings-phase-head-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.settings-phase-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+/* Phase registration modal */
+.phase-register-dialog {
+  width: min(460px, calc(100vw - 24px));
+}
+.phase-register-form {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+}
+.phase-field {
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.phase-field input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+}
+.phase-name-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.phase-date-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--paper));
+  font-size: 12px;
+  color: var(--muted);
+}
+.phase-date-preview strong {
+  color: var(--accent-deep);
+  font-variant-numeric: tabular-nums;
+}
+.phase-reuse-checkins {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--paper) 65%, transparent);
+}
+.phase-reuse-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.phase-reuse-head small {
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--muted);
+}
+.phase-reuse-list {
+  display: grid;
+  gap: 6px;
+  max-height: 150px;
+  overflow: auto;
+}
+.phase-reuse-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.phase-reuse-item small {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+}
+.phase-form-error {
+  margin: 0;
+  color: var(--index-rise, #d66c58);
+  font-size: 12px;
+}
+
+/* History archive dialog */
+.phase-history-dialog {
+  width: min(1040px, calc(100vw - 24px));
+  max-height: calc(100vh - 36px);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  color: var(--ink);
+  overflow: hidden;
+}
+.phase-history-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(4px);
+}
+.phase-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.phase-history-head h2 {
+  margin: 2px 0 0;
+  font-size: 17px;
+}
+.phase-history-body {
+  padding: 18px 20px 24px;
+  overflow: auto;
+  max-height: calc(100vh - 116px);
+}
+
+@media (max-width: 1024px) {
+  .phase-kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .phase-main-grid { grid-template-columns: 1fr; }
+  .phase-detail-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  .phase-hero { padding: 18px 16px; }
+  .phase-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .phase-curve-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

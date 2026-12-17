@@ -723,16 +723,32 @@
   function renderStatus(data) {
     const remaining = Number(data.exam?.remaining_seconds || 0);
     const date = String(data.exam?.date || "");
+    const phaseName = String(data.exam?.name || "考研");
+    const phaseEnded = data.exam?.status === "ended" || Boolean(data.main_phase?.is_locked);
+    const countdownBtn = $("#exam-countdown-btn");
+    const labelEl = $("#exam-phase-label");
+    if (countdownBtn) countdownBtn.classList.toggle("is-ended", phaseEnded);
+    if (labelEl) labelEl.textContent = phaseEnded ? phaseName : `距${phaseName}`;
     state.examEndsAt = /^\d{4}-\d{2}-\d{2}$/.test(date)
       ? Date.parse(`${date}T00:00:00Z`) - accountOffset(data.now) * 60000
       : (Date.parse(data.now) || serverNow()) + remaining * 1000;
+    let expiryRefreshTriggered = false;
     const today = data.today_focus || { seconds: 0, count: 0 };
     const active = data.focus?.active;
     const todayFetchedAt = state.dashboardFetchedAt ?? serverNow();
     const tick = (now) => {
-      const value = Math.max(0, Math.floor((state.examEndsAt - now) / 1000));
-      $("#exam-days").textContent = `${Math.floor(value / 86400)} 天`;
-      $("#exam-clock").textContent = formatSeconds(value % 86400);
+      if (phaseEnded) {
+        $("#exam-days").textContent = "已收官";
+        $("#exam-clock").textContent = "查看结算 ↗";
+      } else {
+        const value = Math.max(0, Math.floor((state.examEndsAt - now) / 1000));
+        $("#exam-days").textContent = `${Math.floor(value / 86400)} 天`;
+        $("#exam-clock").textContent = formatSeconds(value % 86400);
+        if (value === 0 && !expiryRefreshTriggered && remaining > 0) {
+          expiryRefreshTriggered = true;
+          setTimeout(() => loadDashboard(), 1200);
+        }
+      }
       const todaySeconds = Number((state.dashboard?.today_focus || today).seconds || 0) + activeExtraSeconds(active, state.dashboardFetchedAt ?? todayFetchedAt, now);
       $("#today-study")?.replaceChildren(document.createTextNode(`${formatSeconds(todaySeconds)} / 07:00`));
       $("#today-progress")?.replaceChildren(document.createTextNode(`完成度 ${Math.min(100, Math.round((todaySeconds / DAILY_TARGET_SECONDS) * 100))}%`));
@@ -870,13 +886,22 @@
     const grid = $("#heat-grid");
     const days = $("#heat-days");
     if (!hours || !grid || !days) return;
-    const signature = JSON.stringify([heatmap, state.dashboard?.checkin_heatmap, state.dashboard?.daily_task_heatmap, visibleHours, String(state.dashboard?.now || "").slice(0, 10)]);
+    const signature = JSON.stringify([heatmap, state.dashboard?.heatmap_dates, state.dashboard?.checkin_heatmap, state.dashboard?.daily_task_heatmap, state.dashboard?.main_phase?.is_locked, visibleHours, String(state.dashboard?.now || "").slice(0, 10)]);
     if (grid.dataset.signature === signature) { state.heatGeometryUpdate?.(); return; }
     grid.dataset.signature = signature;
     const configuredHours = [...new Set((visibleHours || []).map(Number))].filter((hour) => Number.isInteger(hour) && hour >= 0 && hour < 24 && hour % 2 === 0);
     const shownHours = configuredHours.length ? configuredHours : Array.from({ length: 12 }, (_, index) => index * 2);
     const buckets = shownHours.map((hour) => hour / 2);
     const historyDays = (heatmap || []).length ? heatmap : Array.from({ length: 25 }, () => Array(12).fill(0));
+    const heatmapDates = Array.isArray(state.dashboard?.heatmap_dates) && state.dashboard.heatmap_dates.length === historyDays.length ? state.dashboard.heatmap_dates : null;
+    const phaseLocked = Boolean(state.dashboard?.main_phase?.is_locked);
+    const todayIso = String(state.dashboard?.now || new Date().toISOString()).slice(0, 10);
+    const dayKeyAt = (absoluteIndex) => {
+      if (heatmapDates?.[absoluteIndex]) return heatmapDates[absoluteIndex];
+      const date = new Date(`${todayIso}T12:00:00Z`);
+      date.setUTCDate(date.getUTCDate() - (historyDays.length - 1 - absoluteIndex));
+      return date.toISOString().slice(0, 10);
+    };
     const dayCount = Math.min(25, historyDays.length);
     const maxStart = Math.max(0, historyDays.length - dayCount);
     const previousMaxStart = Math.max(0, state.heatHistoryLength - dayCount);
@@ -888,6 +913,9 @@
     const max = Math.max(120, ...historyDays.flatMap((day) => buckets.map((bucket) => day[bucket] || 0)));
     let suppressClickUntil = 0;
     const formatDay = (absoluteIndex) => {
+      const key = dayKeyAt(absoluteIndex);
+      if (phaseLocked && absoluteIndex === historyDays.length - 1) return `${key.slice(5)} 已锁定`;
+      if (heatmapDates) return key === todayIso ? "今天" : key.slice(5);
       const daysAgo = historyDays.length - 1 - absoluteIndex;
       return daysAgo === 0 ? "今天" : `${daysAgo} 天前`;
     };
@@ -900,9 +928,7 @@
     const renderCell = (minutes, dayIndex, absoluteIndex, bucket) => {
       const level = minutes === 0 ? 0 : Math.min(4, Math.ceil((minutes / max) * 4));
       const startHour = bucket * 2;
-      const date = new Date(`${String(state.dashboard?.now || new Date().toISOString()).slice(0, 10)}T12:00:00Z`);
-      date.setUTCDate(date.getUTCDate() - (historyDays.length - 1 - absoluteIndex));
-      const dayKey = date.toISOString().slice(0, 10);
+      const dayKey = dayKeyAt(absoluteIndex);
       return `<button type="button" role="gridcell" tabindex="-1" aria-label="${dayKey} ${startHour} 至 ${startHour + 2} 点，${minutes} 分钟" data-detail-kind="heat" data-detail-date="${dayKey}" data-detail-hour="${startHour}" data-detail-key="${dayKey}:${startHour}" class="heat-cell${level ? ` l${level}` : ""}${fadeClass(dayIndex)}" data-detail="${formatDay(absoluteIndex)} ${String(startHour).padStart(2, "0")}:00-${String(startHour + 2).padStart(2, "0")}:00 · ${minutes} 分钟" title="${minutes} 分钟"></button>`;
     };
     const renderWindow = () => {
@@ -913,9 +939,7 @@
       grid.innerHTML += displayDays.map((_, dayIndex) => {
         const index = state.heatWindowStart + dayIndex;
         const row = checkins[index];
-        const date = new Date(`${String(state.dashboard?.now || new Date().toISOString()).slice(0, 10)}T12:00:00Z`);
-        date.setUTCDate(date.getUTCDate() - (historyDays.length - 1 - index));
-        const dayKey = row?.date || date.toISOString().slice(0, 10);
+        const dayKey = row?.date || dayKeyAt(index);
         const level = row?.completed ? Math.min(4, Math.ceil(row.completion * 4)) : 0;
         const text = row?.total ? `${row.completed}/${row.total} · ${Math.round(row.completion * 100)}%` : "未配置";
         return `<button type="button" role="gridcell" tabindex="-1" class="heat-cell heat-checkin-cell${level ? ` l${level}` : ""}${fadeClass(dayIndex)}" data-detail-kind="checkin-day" data-detail-date="${dayKey}" data-detail-hour="checkin" data-detail-key="${dayKey}" data-detail="${dayKey} 打卡 ${text}" aria-label="${dayKey} 打卡 ${text}" title="${text}"></button>`;
@@ -2186,11 +2210,13 @@
       settlement: data.daily_settlement ? [data.daily_settlement.id, data.daily_settlement.settlement_date, data.daily_settlement.total_seconds, data.daily_settlement.report_hash, data.daily_settlement.report] : null,
       canSettle: Boolean(data.can_settle_today),
       windows: [windowSignature(data.windows?.morning), windowSignature(data.windows?.library)],
-      exam: data.exam?.date,
+      exam: [data.exam?.date, data.exam?.name, data.exam?.status],
+      mainPhase: data.main_phase ? [data.main_phase.state, data.main_phase.is_locked, data.main_phase.frozen_end_date, data.main_phase.active_phase?.id, data.main_phase.active_phase?.name, data.main_phase.ended_phase?.id] : null,
       day: String(data.now || "").slice(0, 10),
       timezoneOffset: accountOffset(data.now),
       dailyPlan: data.daily_plan?.revision,
       heatmap: data.heatmap,
+      heatmapDates: data.heatmap_dates,
       checkins: data.checkin_heatmap,
       taskHeatmap: data.daily_task_heatmap,
       heatmapVisibleHours: data.heatmap_visible_hours,
@@ -2772,6 +2798,7 @@
     renderSubjectSettings(settings.subjects || []);
     renderFocusItemSettings(settings.focus_items || [], settings.subjects || []);
     renderScores(scores.scores.map((item) => ({ ...item, gap: item.target - item.score, completion: item.score / item.target })), "#settings-scores");
+    if (settings.main_phase) window.MainPhaseController?.refreshSettingsPhase?.(settings.main_phase);
   }
 
   let friendPage;
@@ -3256,6 +3283,7 @@
       selectInsightView,
       startTaskFocus: (itemId, minutes, taskId) => startFocusItem(itemId, minutes, taskId),
       confirm: requestConfirmation,
+      showToast,
       isSettlementBusy: () => state.settling,
       canCancelSettlement,
       cancelDailySettlement,
